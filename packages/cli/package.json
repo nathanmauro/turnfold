@@ -1,0 +1,22 @@
+{
+  "name": "@agentic-sdk/cli",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "ae": "./dist/cli.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/cli.d.ts",
+      "import": "./dist/cli.js"
+    }
+  },
+  "dependencies": {
+    "@agentic-sdk/core": "workspace:*",
+    "@agentic-sdk/node": "workspace:*"
+  },
+  "files": [
+    "dist"
+  ]
+}
