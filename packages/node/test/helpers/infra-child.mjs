@@ -11,6 +11,7 @@ const authority = createAuthority({
       liveDir: input.liveDir,
       metaDir: input.metaDir,
       crashAfterApply: input.crashAfterApply === true,
+      isolatedApplyRelease: input.isolatedApplyRelease ?? null,
     }),
   },
 });

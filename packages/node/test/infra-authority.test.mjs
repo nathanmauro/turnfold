@@ -1,12 +1,18 @@
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { createAuthority, specDigest } from '../dist/index.js';
-import { applyCount, fakeProvider, readLive, writeSpec } from './helpers/fake-provider.mjs';
+import { StackLedger, createAuthority, specDigest } from '../dist/index.js';
+import {
+  applyCount,
+  fakeProvider,
+  readEvents,
+  readLive,
+  writeSpec,
+} from './helpers/fake-provider.mjs';
 
 const CHILD = fileURLToPath(new URL('./helpers/infra-child.mjs', import.meta.url));
 
@@ -605,4 +611,395 @@ test('the wire names a stack, never a path: unregistered or malformed targets ar
   );
 
   assert.deepEqual(readLive(world.liveDir), {});
+});
+
+function spawnWriter(input) {
+  const proc = spawn(process.execPath, [CHILD, JSON.stringify(input)], { stdio: 'ignore' });
+  const exited = new Promise((resolve) => proc.once('exit', resolve));
+
+  return { proc, exited };
+}
+
+async function waitFor(check, what, timeoutMs = 10_000) {
+  const deadline = Date.now() + timeoutMs;
+
+  while (!check()) {
+    assert.ok(Date.now() < deadline, `timed out waiting for ${what}`);
+
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
+
+function isRunning(pid) {
+  try {
+    process.kill(pid, 0);
+
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function readLedger(world, name) {
+  return JSON.parse(readFileSync(join(world.stateDir, 'infra', 'demo', 'ledger', name), 'utf8'));
+}
+
+test('a cancel before the claim refuses cancelled and leaves no ledger record', async (t) => {
+  let planDelayMs = 0;
+  const world = await makeWorld(t, { 'a.txt': '1' }, { planDelayMs: () => planDelayMs });
+  const plan = await world.plan();
+  const op = { op: 'infra_apply', planHash: plan.planHash };
+  const token = (await world.authority.execute(makeRef(op, 0))).confirmToken;
+  const tokenFile = join(world.stateDir, 'infra', 'demo', 'confirm.json');
+
+  // Cancelled before it started: the provider is never run and the token is not spent.
+  const before = readEvents(world.metaDir).length;
+  const gone = new AbortController();
+
+  gone.abort();
+
+  const early = await world.authority.execute(makeRef(op, 0, token), { cancel: gone.signal });
+
+  assert.equal(early.ok, false);
+  assert.equal(early.reason, 'cancelled');
+  assert.equal(early.receipt, undefined);
+  assert.equal(early.confirmToken, undefined);
+  assert.deepEqual(readEvents(world.metaDir).slice(before), []);
+  assert.equal(existsSync(tokenFile), true);
+
+  // Cancelled while the plan runs: the plan is stopped, not waited for. A minute-long plan
+  // that comes back at once was cancelled, whatever the machine's load.
+  planDelayMs = 60_000;
+
+  const midPlan = new AbortController();
+  const running = world.authority.execute(makeRef(op, 0, token), { cancel: midPlan.signal });
+
+  await waitFor(() => readEvents(world.metaDir).at(-1)?.event === 'plan-start', 'the plan');
+  midPlan.abort();
+
+  const during = await running;
+
+  planDelayMs = 0;
+
+  assert.equal(during.reason, 'cancelled');
+  assert.equal(readEvents(world.metaDir).at(-1).event, 'plan-cancelled');
+
+  // This time the token went with the request: it was consumed before the plan began.
+  assert.equal(existsSync(tokenFile), false);
+
+  const replay = await world.authority.execute(makeRef(op, 0, token));
+
+  assert.equal(replay.reason, 'needs_confirmation');
+
+  // A read cancelled before it started does not run the provider either.
+  const quiet = readEvents(world.metaDir).length;
+  const unread = await world.authority.execute(makeRef({ op: 'infra_plan' }), {
+    cancel: gone.signal,
+  });
+
+  assert.equal(unread.reason, 'cancelled');
+  assert.deepEqual(readEvents(world.metaDir).slice(quiet), []);
+
+  // A read cancelled while its plan runs is refused the same way.
+  planDelayMs = 60_000;
+
+  const readGone = new AbortController();
+  const reading = world.authority.execute(makeRef({ op: 'infra_drift' }), {
+    cancel: readGone.signal,
+  });
+
+  await waitFor(() => readEvents(world.metaDir).at(-1)?.event === 'plan-start', 'the drift plan');
+  readGone.abort();
+
+  assert.equal((await reading).reason, 'cancelled');
+
+  // Through all of it: nothing claimed, nothing applied, and the version did not move.
+  assert.deepEqual(ledgerFiles(world), []);
+  assert.deepEqual(readLive(world.liveDir), {});
+  assert.equal(applyCount(world.metaDir), 0);
+  assert.equal(world.authority.status('demo').stateVersion, 0);
+});
+
+test('the last moment a cancel counts is the claim; after it the apply runs to its outcome', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'agentic-infra-'));
+
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const stateDir = join(root, 'state');
+  const specRoot = join(root, 'spec');
+  const liveDir = join(root, 'live');
+  const metaDir = join(root, 'meta');
+  const fake = fakeProvider({ liveDir, metaDir, applyDelayMs: 100 });
+
+  // Aborts as the authority reads the spec for the Nth time, which places the cancel at an
+  // exact step of the pipeline without a timer.
+  let specReads = 0;
+  let abortOnRead = null;
+  let abortAfterPlan = null;
+
+  const provider = {
+    ...fake,
+
+    // A provider that finishes its plan anyway when asked to stop.
+    async plan(dir, cancel) {
+      const planned = await fake.plan(dir, new AbortController().signal);
+
+      abortAfterPlan?.abort();
+
+      return planned;
+    },
+
+    async specFiles(dir) {
+      specReads += 1;
+
+      if (abortOnRead?.at === specReads) {
+        abortOnRead.controller.abort();
+      }
+
+      return fake.specFiles(dir);
+    },
+  };
+
+  writeSpec(specRoot, { 'a.txt': '1' });
+
+  const authority = createAuthority({ stateDir, providers: { fake: provider } });
+  const world = { stateDir };
+
+  await authority.initStack({ stack: 'demo', provider: 'fake', specRoot });
+
+  const plan = (await authority.execute(makeRef({ op: 'infra_plan' }))).data;
+  const op = { op: 'infra_apply', planHash: plan.planHash };
+  const ask = async () => (await authority.execute(makeRef(op, 0))).confirmToken;
+
+  // The plan is done, matches and is confirmed; the caller goes away as the spec is read back.
+  // That is past every provider call and still before the claim.
+  const lateToken = await ask();
+  const late = new AbortController();
+
+  abortOnRead = { at: specReads + 2, controller: late };
+
+  const refused = await authority.execute(makeRef(op, 0, lateToken), { cancel: late.signal });
+
+  assert.equal(refused.reason, 'cancelled');
+  assert.deepEqual(ledgerFiles(world), []);
+  assert.deepEqual(readLive(liveDir), {});
+  assert.equal(applyCount(metaDir), 0);
+
+  // A plan that came back after the caller left is thrown away, not returned or applied.
+  abortOnRead = null;
+  abortAfterPlan = new AbortController();
+
+  const unwanted = await authority.execute(makeRef({ op: 'infra_plan' }), {
+    cancel: abortAfterPlan.signal,
+  });
+
+  assert.equal(unwanted.reason, 'cancelled');
+  assert.equal(unwanted.data, undefined);
+
+  abortAfterPlan = null;
+
+  // The same abort as before, one step later: the sequence is claimed, so it is ignored.
+
+  const token = await ask();
+  const afterClaim = new AbortController();
+  const running = authority.execute(makeRef(op, 0, token), { cancel: afterClaim.signal });
+
+  await waitFor(() => readEvents(metaDir).at(-1)?.event === 'apply-start', 'the apply');
+
+  assert.deepEqual(ledgerFiles(world), ['000001.intent.json']);
+  assert.equal(authority.status('demo').head, 'in_progress');
+
+  afterClaim.abort();
+
+  const applied = await running;
+
+  assert.equal(applied.ok, true);
+  assert.equal(applied.receipt.status, 'applied');
+  assert.equal(readEvents(metaDir).at(-1).event, 'apply-end');
+  assert.deepEqual(readLive(liveDir), { 'a.txt': '1' });
+  assert.deepEqual(ledgerFiles(world), ['000001.intent.json', '000001.outcome.json']);
+
+  const outcome = readLedger(world, '000001.outcome.json');
+
+  assert.equal(outcome.status, 'applied');
+  assert.equal(outcome.interrupted, undefined);
+
+  // The intent says who asked and how long the confirmation was outstanding.
+  const intent = readLedger(world, '000001.intent.json');
+
+  assert.deepEqual(intent.origin, { surface: 'api', ppid: process.ppid });
+  assert.ok(intent.confirm.consumedAtMs >= intent.confirm.mintedAtMs);
+});
+
+test('two applies at once in one process: one runs, the other is refused owned_elsewhere', async (t) => {
+  const world = await makeWorld(t, { 'a.txt': '1' }, { applyDelayMs: 120 });
+  const plan = await world.plan();
+  const op = { op: 'infra_apply', planHash: plan.planHash };
+  const asked = await world.authority.execute(makeRef(op, 0));
+  const before = readEvents(world.metaDir).length;
+
+  // Both carry the one valid token. Whichever is second must not plan, must not spend the
+  // token, and must not wait its turn only to be told the version is stale.
+  const first = world.authority.execute(makeRef(op, 0, asked.confirmToken));
+  const second = world.authority.execute(makeRef(op, 0, asked.confirmToken));
+  const revert = world.authority.execute(makeRef({ op: 'infra_revert', targetRevision: 1 }, 0));
+
+  // A read queues behind the apply and sees the stack as the apply left it.
+  const read = world.authority.execute(makeRef({ op: 'infra_plan' }));
+
+  const refused = await second;
+
+  assert.equal(refused.ok, false);
+  assert.equal(refused.reason, 'owned_elsewhere');
+  assert.equal(refused.receipt, undefined);
+  assert.equal((await revert).reason, 'owned_elsewhere');
+
+  // The refusals came back while the first apply was still planning.
+  assert.deepEqual(ledgerFiles(world), []);
+
+  const applied = await first;
+
+  assert.equal(applied.ok, true);
+  assert.equal(applied.receipt.seq, 1);
+
+  const after = await read;
+
+  assert.equal(after.ok, true);
+  assert.equal(after.data.stateVersion, 1);
+  assert.deepEqual(after.data.changes, []);
+
+  // One plan and one apply for the winner, one plan for the queued read, never two at once.
+  const events = readEvents(world.metaDir).slice(before);
+
+  assert.deepEqual(
+    events.map((e) => e.event),
+    ['plan-start', 'plan-end', 'apply-start', 'apply-end', 'plan-start', 'plan-end']
+  );
+  assert.ok(events.every((e) => e.active <= 1));
+  assert.equal(applyCount(world.metaDir), 1);
+  assert.deepEqual(ledgerFiles(world), ['000001.intent.json', '000001.outcome.json']);
+
+  // The lane is free again: the next mutation is judged on its merits, not refused as busy.
+  const next = await world.authority.execute(makeRef(op, 0, asked.confirmToken));
+
+  assert.equal(next.reason, 'stale_state');
+});
+
+test('a provider that outlives its writer keeps the stack owned until it exits, then in doubt', async (t) => {
+  const world = await makeWorld(t, { 'a.txt': '1' });
+  const releaseFile = join(world.root, 'release');
+  const plan = await world.plan();
+  const op = { op: 'infra_apply', planHash: plan.planHash };
+  const asked = await world.authority.execute(makeRef(op, 0));
+
+  const writer = spawnWriter({
+    stateDir: world.stateDir,
+    liveDir: world.liveDir,
+    metaDir: world.metaDir,
+    isolatedApplyRelease: releaseFile,
+    ref: makeRef(op, 0, asked.confirmToken),
+  });
+
+  let providerPid = null;
+
+  t.after(() => {
+    writer.proc.kill('SIGKILL');
+
+    if (providerPid !== null && isRunning(providerPid)) {
+      process.kill(providerPid, 'SIGKILL');
+    }
+  });
+
+  await waitFor(() => ledgerFiles(world).includes('000001.child.json'), 'the child record');
+
+  const intent = readLedger(world, '000001.intent.json');
+  const child = readLedger(world, '000001.child.json');
+
+  providerPid = child.pid;
+
+  // The provider is its own process, not the writer, and both are recorded with start times.
+  assert.equal(intent.pid, writer.proc.pid);
+  assert.notEqual(child.pid, intent.pid);
+  assert.equal(child.seq, 1);
+  assert.equal(typeof child.processStart, 'string');
+  assert.equal(typeof intent.processStart, 'string');
+
+  // While the writer lives, another process is refused.
+  const anyApply = makeRef({ op: 'infra_apply', planHash: plan.planHash }, 1);
+
+  assert.equal(world.authority.status('demo').head, 'in_progress');
+  assert.equal((await world.authority.execute(anyApply)).reason, 'owned_elsewhere');
+
+  // Kill the writer. The provider is in its own process group and carries on.
+  writer.proc.kill('SIGKILL');
+  await writer.exited;
+
+  assert.equal(isRunning(providerPid), true);
+  assert.deepEqual(readLive(world.liveDir), {});
+
+  // The writer is dead and the stack is still owned: the apply is still happening.
+  assert.equal(world.authority.status('demo').head, 'in_progress');
+
+  const stillOwned = await world.authority.execute(anyApply);
+
+  assert.equal(stillOwned.reason, 'owned_elsewhere');
+  assert.deepEqual(ledgerFiles(world), ['000001.child.json', '000001.intent.json']);
+
+  // Reads are not refused: a plan against a stack mid-apply is still a true plan.
+  assert.equal((await world.authority.execute(makeRef({ op: 'infra_plan' }))).ok, true);
+
+  // Let the orphan finish. It changes live state with nobody left to record an outcome.
+  writeFileSync(releaseFile, '');
+  await waitFor(() => !isRunning(providerPid), 'the provider to exit');
+
+  assert.deepEqual(readLive(world.liveDir), { 'a.txt': '1' });
+  assert.deepEqual(ledgerFiles(world), ['000001.child.json', '000001.intent.json']);
+  assert.equal(world.authority.status('demo').head, 'in_doubt');
+
+  // Reading the status never writes the verdict; only the next mutator does.
+  assert.equal(ledgerFiles(world).includes('000001.outcome.json'), false);
+
+  // A mutation that is refused for another reason still records the unknown outcome first.
+  const stale = await world.authority.execute(makeRef(op, 0));
+
+  assert.equal(stale.reason, 'stale_state');
+  assert.equal(readLedger(world, '000001.outcome.json').status, 'unknown');
+  assert.equal(world.authority.status('demo').head, 'unknown');
+
+  // And the stack moves on from what is live.
+  writeSpec(world.specRoot, { 'a.txt': '2' });
+
+  const next = await world.applyConfirmed();
+
+  assert.equal(next.ok, true);
+  assert.equal(next.receipt.seq, 2);
+  assert.deepEqual(readLive(world.liveDir), { 'a.txt': '2' });
+  assert.equal(applyCount(world.metaDir), 2);
+});
+
+test('a reused pid is not mistaken for the writer or the provider it replaced', async (t) => {
+  const world = await makeWorld(t, { 'a.txt': '1' });
+
+  assert.equal((await world.applyConfirmed()).ok, true);
+
+  // An open intent whose writer pid and provider pid both belong to live processes that
+  // started at some other time: this process, standing in for a pid the kernel reused.
+  const ledger = new StackLedger(join(world.stateDir, 'infra', 'demo'));
+  const head = ledger.head().intent;
+  const open = { ...head, seq: 2, pid: process.ppid, processStart: 'Thu Jan  1 00:00:00 1970' };
+
+  assert.equal(ledger.claim(open), true);
+  assert.equal(world.authority.status('demo').head, 'in_doubt');
+
+  ledger.recordChild({ seq: 2, pid: process.pid, processStart: 'Thu Jan  1 00:00:00 1970' });
+
+  assert.equal(world.authority.status('demo').head, 'in_doubt');
+
+  // With no start time on record a live pid is all there is, and it counts as alive.
+  const noStart = { ...head, seq: 3, pid: process.ppid, processStart: null };
+
+  ledger.conclude({ seq: 2, status: 'unknown', finishedAtMs: world.nowMs });
+
+  assert.equal(ledger.claim(noStart), true);
+  assert.equal(world.authority.status('demo').head, 'in_progress');
 });

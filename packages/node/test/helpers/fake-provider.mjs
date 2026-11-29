@@ -1,6 +1,22 @@
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
-import { InfraProviderError, canonicalJson, fingerprintChange } from '../../dist/index.js';
+import { fileURLToPath } from 'node:url';
+import {
+  InfraProviderError,
+  canonicalJson,
+  fingerprintChange,
+  runIsolated,
+} from '../../dist/index.js';
+
+const APPLY_CHILD = fileURLToPath(new URL('./fake-apply-child.mjs', import.meta.url));
 
 /**
  * A file-backed InfraProvider for tests. The spec is `spec.json` ({ files: { name: content } })
@@ -88,6 +104,9 @@ export function fakeProvider({
   onPlan = null,
   planDelayMs = 0,
   applyDelayMs = 0,
+  // When set, the apply runs in its own process, the way a real provider binary does, and
+  // changes nothing until this file exists.
+  isolatedApplyRelease = null,
 }) {
   mkdirSync(liveDir, { recursive: true });
   mkdirSync(metaDir, { recursive: true });
@@ -97,7 +116,10 @@ export function fakeProvider({
   let active = 0;
 
   const note = (event) => {
-    appendFileSync(join(metaDir, 'events.log'), `${JSON.stringify({ event, pid: process.pid, active })}\n`);
+    appendFileSync(
+      join(metaDir, 'events.log'),
+      `${JSON.stringify({ event, pid: process.pid, active })}\n`
+    );
   };
 
   return {
@@ -113,7 +135,9 @@ export function fakeProvider({
       active += 1;
       note('plan-start');
 
-      const wasCancelled = await sleepUnless(planDelayMs, cancel);
+      // A function lets a test hold one plan open without slowing every other plan down.
+      const delayMs = typeof planDelayMs === 'function' ? planDelayMs() : planDelayMs;
+      const wasCancelled = await sleepUnless(delayMs, cancel);
 
       active -= 1;
 
@@ -138,12 +162,18 @@ export function fakeProvider({
           continue;
         }
 
-        const actions = before === undefined ? ['create'] : after === undefined ? ['delete'] : ['update'];
+        const actions =
+          before === undefined ? ['create'] : after === undefined ? ['delete'] : ['update'];
 
         changes.push({
           address: `file.${name}`,
           actions,
-          fingerprint: fingerprintChange({ name, actions, before: before ?? null, after: after ?? null }),
+          fingerprint: fingerprintChange({
+            name,
+            actions,
+            before: before ?? null,
+            after: after ?? null,
+          }),
         });
       }
 
@@ -161,6 +191,27 @@ export function fakeProvider({
       }
 
       appendFileSync(join(metaDir, 'applies.log'), `${process.pid}\n`);
+
+      if (isolatedApplyRelease) {
+        const input = {
+          liveDir,
+          observed: JSON.parse(handle.observed),
+          desired: handle.desired,
+          releaseFile: isolatedApplyRelease,
+        };
+
+        note('apply-start');
+
+        const ran = await runIsolated(process.execPath, [APPLY_CHILD, JSON.stringify(input)], {
+          env: process.env,
+          interrupt: ctx?.interrupt,
+          onChild: ctx?.onChild,
+        });
+
+        note(ran.code === 0 ? 'apply-end' : 'apply-interrupted');
+
+        return { ok: ran.code === 0, log: ran.code === 0 ? 'applied' : `exit ${ran.code}` };
+      }
 
       active += 1;
       note('apply-start');

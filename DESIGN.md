@@ -304,11 +304,73 @@ flowchart LR
 - **`@agentic-sdk/cli`** (`ae` binary + `ae serve --stdio`):
   - Bulk CLI verbs (`ae sessions`, `ae commands`, `ae copy-cmd`, `ae copy-out`, `ae explain`,
     `ae last`, `ae diff`, `ae resume`, `ae doctor`).
-  - `ae serve --stdio`: parent-owned NDJSON request/response child process that dies with its
-    parent—no listening port, no auth surface, no shared resident daemon—eliminating per-call spawn
-    overhead for 2s-polling Herdr mods, Java Black Box, and Python `session-journey`.
-  - Every `--json` response carries `"schema": "agentic/1"` matching a published JSON Schema
-    generated from the wire types (the authoritative contract for Python, Java, and shell callers).
+  - `ae serve --stdio`: a parent-owned NDJSON request/response child process: no listening port,
+    no auth surface, no shared resident daemon. It removes the per-call spawn for 2s-polling Herdr
+    mods, Java Black Box, and Python `session-journey`, and it is how a surface other than the CLI
+    drives plan/confirm/apply. Built in slice 2; the contract is §3.3.1.
+  - Every `--json` response and every wire response carries `"schema": "agentic/1"`. The wire
+    types live in `@agentic-sdk/core` (`wire.ts`). A JSON Schema generated from them, the
+    contract for Python, Java, and shell callers, is not published yet (§7.4).
+
+#### 3.3.1 The `ae serve --stdio` Wire (as built, slice 2)
+
+One JSON object per line in each direction, UTF-8, split on `0x0A`:
+
+```text
+-> {"id": 7, "method": "execute", "params": {"ref": {...}}}
+<- {"schema": "agentic/1", "id": 7, "ok": true, "result": {"result": {"ok": false, "reason": "needs_confirmation", ...}}}
+<- {"schema": "agentic/1", "id": null, "ok": false, "error": {"code": "parse_error", "message": "..."}}
+```
+
+- **The envelope is bespoke, not JSON-RPC, on purpose.** `ok: false` is transport only: the
+  request never reached the code that would answer it. An `ExecuteResult`, refusals included,
+  always travels as `ok: true`. A client library that turns protocol errors into exceptions
+  therefore cannot lose `needs_confirmation`, `plan_drifted` or an `apply_failed` receipt in a
+  `catch`. A line carrying a `jsonrpc` key is refused, so nobody mistakes the one for the other.
+- **Two rules a client can rely on.** Every accepted request gets exactly one response line
+  carrying its `id` (a string of 1 to 128 characters or a safe integer, echoed with its type).
+  A response with `id: null` means the connection is ending because the server could not tell
+  what it was sent; anything still unanswered never ran.
+- **Methods:** `hello`, `sessions`, `commands`, `explain`, `output`, `doctor`, `infra.status`
+  and `execute`. The read methods share `packages/cli/src/queries.ts` with `ae <verb> --json`,
+  so both print the same bodies. Params are checked against a per-method table: a missing,
+  mistyped or unknown param is `bad_params`.
+- **A request names no paths.** A session is named by id or id prefix (`[A-Za-z0-9._-]`, no
+  separators), `doctor` takes `recent: N` and not a file, and `ae infra init`, which binds a
+  stack to a spec directory, is not a method at all. Responses can still show one (a plan's
+  `specPath`, a stack's `specRoot`): the parent is local and already trusted with them.
+- **Mutation authority is fixed at spawn.** A server started without `--allow` carries reads
+  and the read-only ops (`diff`, `infra_plan`, `infra_drift`). A mutating op runs only if the
+  parent named it (`--allow infra_apply,infra_revert`); otherwise `execute` answers
+  `not_permitted`. No message changes the set, there is no wildcard, and `hello` reports it. An
+  op this build does not know is `bad_params` and never reaches the authority. `--allow` only
+  opens the door: every gate of §3.6.1 still runs behind it.
+- **Limits** (reported by `hello`): request lines up to 1 MiB, 64 requests accepted and not yet
+  answered, response lines up to 8 MiB. A larger result is `result_too_large`, naming `limit` as
+  the way out. When 64 requests are in flight, or 8 MiB of responses are unwritten, the server
+  stops reading. It never drops a request or a response.
+- **Order.** Requests are dispatched in arrival order. Reads answer in that order; `execute`
+  is asynchronous, so its answer can arrive after later reads. Match by `id`. Two requests in
+  flight under one `id` end the connection (`duplicate_id`).
+- **A line the server cannot attribute to a request ends the connection:** bytes that are not
+  UTF-8 JSON, an unusable `id`, a line over the limit, input that ends mid-line, a duplicate
+  `id`. The server writes one `id: null` response and exits 65. Requests that arrived whole
+  before the bad line still run, in order.
+
+**Stopping.** "Dies with its parent" means: it accepts nothing more, and exits once every
+apply it claimed has an outcome in the ledger. It never abandons a claimed apply to exit sooner
+(§3.6.1, the claim is the point of no return).
+
+| The parent...                                    | Request not started      | Started, nothing claimed | Claimed apply                                                                   | Exit     |
+| :----------------------------------------------- | :----------------------- | :----------------------- | :------------------------------------------------------------------------------ | :------- |
+| closes the server's stdin (end of input)         | runs                     | runs                     | runs to its outcome                                                             | 0        |
+| sends SIGTERM, SIGINT or SIGHUP                  | answered `shutting_down` | refused `cancelled`      | runs to its outcome and is answered                                             | 128 + n  |
+| sends a second signal                            |                          |                          | provider asked to stop at a safe point; `apply_failed`, ledger `interrupted`    | 128 + n  |
+| stops reading, or closes the server's stdout     | never runs               | refused `cancelled`      | runs to its outcome; the ledger is the answer                                   | 74       |
+| dies with the pipes held open by another process | never runs               | refused `cancelled`      | runs to its outcome (a 1s parent-pid watchdog notices)                          | 74       |
+| sends a line that is not the protocol            | never runs               | refused `cancelled`      | runs to its outcome                                                             | 65       |
+| (server bug: uncaught exception)                 | answered `shutting_down` | refused `cancelled`      | runs to its outcome                                                             | 70       |
+| SIGKILLs the server                              |                          |                          | the provider finishes alone; the stack is owned until it exits, then `in_doubt` | (killed) |
 
 ### 3.4 Exact TypeScript Interfaces
 
@@ -898,24 +960,71 @@ desired-state specs with first-class **plan, apply, revert, and drift** operatio
 | **`infraRevert`** | `op: 'infra_revert'` | `readOnly: false`, `destructive: true`, `requiresConfirmation: true` | First-class undo: converge live state to the spec of ledger revision N. Step 1 restores that spec and returns the plan plus a `confirmToken`; step 2 applies it through the same gates as `infraApply`. A revert is itself a new forward revision.                         |
 | **`infraDrift`**  | `op: 'infra_drift'`  | `readOnly: true`, `idempotent: true`                                 | Compares declared desired spec against live observed state and surfaces out-of-band or imperative drift before the next plan/apply.                                                                                                                                        |
 
-#### 3.6.1 The Authority Gate Pipeline (as built, slice 1)
+#### 3.6.1 The Authority Gate Pipeline (as built, slices 1 and 2)
 
 `execute(ActionRef)` in `@agentic-sdk/node` (`src/authority/execute.ts`) is the one place a
-mutation can happen. Slice 1 implements it for the four infra ops; session ops (`send`,
-`approve`, `resume`, ...) refuse `unsupported` until their own slices. Every mutating op runs the
-same gates, in this order:
+mutation can happen. It is implemented for the four infra ops; session ops (`send`, `approve`,
+`resume`, ...) refuse `unsupported` until their own slices. Every mutating op runs the same
+gates, in this order:
 
 | Gate | Check                                                                                                                                                              | Refusal                                |
 | :--- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------- | :------------------------------------- |
 | G1   | The stack is registered server-side (`ae infra init`). The wire names a stack id, never a provider or path.                                                        | `unsupported`                          |
-| G2   | No other writer is mid-apply. A writer that died mid-apply gets an `unknown` outcome recorded first.                                                               | `owned_elsewhere`                      |
+| G2   | No other writer is mid-apply: not this process, not another, not a provider that outlived its writer. A sequence left `in_doubt` gets an `unknown` outcome first.  | `owned_elsewhere`                      |
 | G3   | `ref.stateVersion` equals the sequence of the last ledger intent (not the last success: failed and crashed applies move live state too).                           | `stale_state`                          |
 | G4   | A presented `confirmToken` is consumed (unlinked) before anything else, so it is spent whatever happens next.                                                      | (falls to G5)                          |
 | G5   | Plan again, with the spec digest read before and after the provider runs. The fresh `planHash` must equal the one in the op. A stored plan file is never trusted.  | `plan_drifted` + the plan as it is now |
 | G6   | An empty plan returns `ok` and leaves no ledger record. Without a valid token for exactly this (stack, op kind, planHash, stateVersion, targetRevision), mint one. | `needs_confirmation` + `confirmToken`  |
+| X    | The last moment a cancel counts. A caller that went away while the plan ran gets no intent written in its name.                                                    | `cancelled`                            |
 | C    | Snapshot the spec, then create `ledger/<seq>.intent.json` exclusively.                                                                                             | `stale_state`                          |
 | A    | `provider.apply(handle)`: exactly the planned change set, or fail.                                                                                                 | `apply_failed` + receipt               |
 | O    | Create `ledger/<seq>.outcome.json` (`applied` or `failed`).                                                                                                        |                                        |
+
+- **The claim (C) is the point of no return.** `execute(ref, { cancel, interrupt })` takes two
+  signals, and they mean different things because the two halves of the pipeline do. Before the
+  claim nothing has happened, so `cancel` is honoured at every step: it stops a plan in progress
+  (a plan changes nothing, so it is interrupted and then killed), and the request is refused
+  `cancelled` with no ledger record. A cancel that arrives before the request starts does not
+  spend the confirm token; one that arrives during the re-plan does, because G4 already ran.
+  After the claim `cancel` is ignored: the authority owes the ledger an outcome. `interrupt`
+  is the only thing that reaches a running apply. It sends the provider one SIGINT and then
+  waits, however long that takes, and never escalates to a kill. The result is `apply_failed`
+  with a receipt and an outcome of `failed` plus `interrupted: true`; whatever had changed
+  stays changed. Stopping is first safe, then honest, and never fast.
+- **One lane per stack, per process.** Everything that runs the provider on a stack goes through
+  one queue in arrival order, so two requests never plan in one working directory at once.
+  Reads (plan, drift) wait their turn. A second mutation does not wait: it would only queue to
+  be told its state version is stale, so it is refused `owned_elsewhere` at once, before it
+  plans or spends a token. `status()` takes no lane and runs no provider.
+- **Providers run isolated** (`src/infra/run.ts`). The binary gets its own session and process
+  group, so a Ctrl-C or hangup aimed at the caller's group never reaches it by accident. Its
+  stdout and stderr go to 0600 files, not pipes: a child writing to a pipe dies of SIGPIPE when
+  its reader is killed, which would turn "the writer died" into "the apply died halfway". The
+  call resolves only when the child has exited. A Terraform apply therefore survives a
+  SIGKILLed `ae` and finishes on its own, state lock released.
+- **A provider can outlive its writer, so its pid is in the ledger too.** As soon as the apply's
+  process exists, `ledger/<seq>.child.json` records its pid and start time. The head of a stack
+  is one of:
+
+  | Head          | Meaning                                                                                                                  |
+  | :------------ | :----------------------------------------------------------------------------------------------------------------------- |
+  | `none`        | No revision yet.                                                                                                         |
+  | `applied`     | The last sequence has an `applied` outcome.                                                                              |
+  | `failed`      | The last sequence has a `failed` outcome. Some resources may have changed.                                               |
+  | `in_progress` | No outcome, and the writer or the provider it started is alive (pid and start time both match). Mutations are refused.   |
+  | `in_doubt`    | No outcome, and both are gone. Live state is the truth; the ledger does not know it.                                     |
+  | `unknown`     | A later mutator found the sequence `in_doubt` and recorded that before doing anything else. Reads never write a verdict. |
+
+  A pid alone proves nothing after a reboot or a wrap, so liveness is pid plus the start time
+  `ps` reports; with no start time on record, a live pid counts as alive, because refusing a
+  second writer is the safe mistake.
+
+- **The intent says who asked.** It carries `origin { surface, ppid }` (`cli`, `serve-stdio`,
+  or an embedder's name, plus the process that spawned it) and `confirm { mintedAtMs,
+consumedAtMs }`. No gate reads either. They are for the audit: a confirmation consumed a
+  millisecond after it was minted was not read by a person, and this is where that shows.
+- **Ledger records are durable before they count.** Each is written to a temp file, fsynced,
+  hard-linked into place (exclusive and atomic at once), and the directory is fsynced after.
 
 - **`planHash`** is an HMAC-SHA256, under a per-stack 0600 key, of `{provider, stack,
 specDigest, changes[{address, fingerprint}]}`. Both halves are needed. The spec digest
@@ -924,9 +1033,9 @@ specDigest, changes[{address, fingerprint}]}`. Both halves are needed. The spec 
   markers included) see live state and `TF_VAR_*` moving under an unchanged spec. Real secret
   values are hashed, never displayed; the HMAC keeps the hash from being a guessing oracle.
 - **The exclusively created intent record is the lock, the write-ahead log and the version bump
-  in one.** There is no lock file and no timeout. An intent with no outcome whose writer is gone
-  (pid plus process start time) is `in_doubt`; old refs are already stale, and the next plan
-  diffs against live state, so it is true by construction.
+  in one.** There is no lock file and no timeout. An intent with no outcome whose writer and
+  provider are both gone is `in_doubt`; old refs are already stale, and the next plan diffs
+  against live state, so it is true by construction.
 - **What the confirm token proves:** that what was confirmed is what runs. It does not prove a
   human was present; that is the surface's job. There is no `--yes` and no `-auto-approve`.
 - **Revert means "converge to the spec of revision N", not "undo apply N+1":** out-of-band
@@ -942,24 +1051,28 @@ specDigest, changes[{address, fingerprint}]}`. Both halves are needed. The spec 
   `irreversible`; it says nothing about data a deleted resource held.
 - **Drift vs pending:** a non-empty plan is `drifted` only when the working spec is the one
   last applied. Otherwise it is `pending`, the owner's own unapplied edit.
-- **`InfraProvider` seam** (`src/infra/provider.ts`): `specFiles`, `plan`, `apply(handle)`,
-  `discard`, optional `init`. Drift and revert are not provider verbs; the authority composes
+- **`InfraProvider` seam** (`src/infra/provider.ts`): `specFiles`, `plan(specRoot, cancel)`,
+  `apply(handle, { interrupt, onChild })`, `discard`, optional `init`. Drift and revert are not provider verbs; the authority composes
   them from `plan`, `apply` and the ledger, so no provider can define undo as teardown. The
   Terraform/OpenTofu provider drives saved plan files (`plan -out`, `show -json`,
   `apply <planfile>`) with `TF_CLI_ARGS*` and `TF_WORKSPACE` stripped. Its spec allowlist is
   `*.tf`, `*.tf.json`, `*.tfvars[.json]` and `.terraform.lock.hcl`; state files and
   `.terraform/` are never snapshotted or restored.
 - **State on disk:** `$AGENTIC_STATE_DIR` (default `~/.agentic/state`) `/infra/<stack>/`
-  holds `stack.json`, `hmac.key`, `confirm.json` (one outstanding token), `ledger/` and `blobs/`.
+  holds `stack.json`, `hmac.key`, `confirm.json` (one outstanding token), `blobs/` and
+  `ledger/` (`<seq>.intent.json`, `<seq>.child.json`, `<seq>.outcome.json`, sequence
+  zero-padded to six digits).
 - **Action descriptors** (`resolveInfraActions`) carry `cliArgv` of `['ae','infra',...]`, never
   a raw `terraform` or `cockpit-svc` argv: advertising the imperative bypass would contradict
   Invariant #13.
 
-Known limits of slice 1: files a spec reads through `file()`/`templatefile()` are outside the
-spec digest (their effect still shows in the change fingerprints) and outside revert snapshots;
-a restored `.terraform.lock.hcl` that pins different provider versions needs a fresh
-`ae infra init`; `cockpit-svc` has no provider yet (its CLI has no plan verb); `riskOf()` still
-classifies `ae infra ...` as `unknown`.
+Known limits: liveness is judged on one host, so a state dir shared between machines (NFS, a
+synced folder) is not supported; an interrupt asks once and then waits, so a provider that
+ignores SIGINT holds the stack `in_progress` until someone ends it by hand; files a spec reads
+through `file()`/`templatefile()` are outside the spec digest (their effect still shows in the
+change fingerprints) and outside revert snapshots; a restored `.terraform.lock.hcl` that pins
+different provider versions needs a fresh `ae infra init`; `cockpit-svc` has no provider yet
+(its CLI has no plan verb); `riskOf()` still classifies `ae infra ...` as `unknown`.
 
 **`riskOf()` Guardrails for Imperative Infrastructure Mutations:**
 Because existing harnesses still run shell tools, `riskOf(command)` in `@agentic-sdk/core/shell.ts`
@@ -1196,14 +1309,19 @@ migrations.
 └── packages/
     ├── core/                 # @agentic-sdk/core (+ /fold) — pure language-only ES2023
     │   └── src/{model,uri,sanitize,shell,view,actions}.ts
+    │       src/wire.ts                              # the serve envelope and op lists (§3.3.1)
     │       src/fold/{events,envelope,claude}.ts
     ├── node/                 # @agentic-sdk/node — Node >=24 stdlib only
     │   └── src/{tail,blob,claude,clipboard,index}.ts
     │       src/authority/execute.ts                 # the gate pipeline (§3.6.1)
     │       src/infra/{provider,terraform,ledger,stack,confirm,planhash}.ts
+    │       src/infra/run.ts                         # runIsolated: how a provider binary is run
     └── cli/                  # @agentic-sdk/cli — `ae` binary ("schema": "agentic/1")
         └── src/cli.ts        # sessions | commands | copy-cmd | copy-out | explain | doctor
+            src/queries.ts    # the read verbs' bodies, shared by --json and the wire
             src/infra.ts      # infra init | plan | apply | revert | drift | log
+            src/serve.ts      # serve --stdio (§3.3.1)
+            src/signals.ts    # first stop signal cancels, a repeat interrupts
 ```
 
 ### 7.2 Prototype CLI Surface (`ae`)
@@ -1232,7 +1350,15 @@ migrations.
 - `ae infra drift <stack>` — exit 0 in sync, 5 drifted or pending.
 - `ae infra log <stack>` — the ledger: every revision, its kind and its outcome.
 - Exit codes for `ae infra`: 0 ok, 1 error or failed apply, 2 usage, 3 needs confirmation,
-  4 refused, 5 not in sync.
+  4 refused, 5 not in sync. A first SIGINT, SIGTERM or SIGHUP cancels an `ae infra` verb that
+  has not claimed a sequence; a claimed apply runs to its outcome, and a repeat asks the
+  provider to stop at a safe point.
+
+- `ae serve --stdio [--allow <op>[,<op>...]] [--root <dir>] [--no-read-cache]` — the read verbs
+  and `execute()` over NDJSON for a parent that holds one child open (§3.3.1). Read-only unless
+  spawned with `--allow`. `--no-read-cache` drops the fold cursors kept between reads of one
+  session. Exit codes: 0 end of input, 2 usage, 65 a line that was not the protocol, 70
+  internal error, 74 the parent went away, 128 + n stopped by signal n.
 
 ### 7.3 Seven Mandatory Verification Gates (`node --test`, Zero Test Deps)
 
@@ -1273,13 +1399,22 @@ the gate pipeline of §3.6.1, the infra lifecycle on a real Terraform/OpenTofu p
 `ae infra`. It came before the items below because every write verb in this design goes through
 `execute()`, and it was the only empty box on the path Invariant #13 runs through.
 
-Next slice: `ae serve --stdio` (item 2), carrying `execute()` over NDJSON so a surface other
-than the CLI can drive plan/confirm/apply; then a `cockpit-svc` provider behind the same
-`InfraProvider` seam, which needs a read-only plan verb in `cockpit-svc` first.
+**Slice 2 (2026-11-28, branch `slice-2`): `ae serve --stdio`, and the authority hardened to
+sit under it.** A long-lived server can be stopped mid-apply in ways a one-shot CLI rarely is,
+so the slice is as much §3.6.1 as §3.3.1: cancel and interrupt as separate signals, the
+per-stack lane, isolated provider runs, the child record, and the stopping matrix. It is
+verified against the real `ae` binary driving real Terraform through SIGTERM, a second SIGTERM
+and SIGKILL mid-apply (`packages/cli/test/serve-terraform.test.mjs`), and each gate was broken
+on purpose to check that a test fails.
+
+Next: the published JSON Schema for `agentic/1` (the rest of item 2); `riskOf()` learning that
+`ae infra ...` is the gated path, not an unknown command; then a `cockpit-svc` provider behind
+the same `InfraProvider` seam, which needs a read-only plan verb in `cockpit-svc` first.
 
 1. Ship `core/fold/codex.ts` + `node/codex/{adapter,owner}.ts` (`ordinal === 0`, dual-stream
    `call_id` dedupe, observational `lsof`/IPC probe).
-2. Add `ae serve --stdio` NDJSON child + published JSON Schema for `"schema": "agentic/1"`.
+2. ~~Add `ae serve --stdio` NDJSON child~~ (slice 2) + published JSON Schema for
+   `"schema": "agentic/1"`.
 3. Execute **Deletion Ledger M1** (Black Box `BashBlock.tsx` / `bash.ts` + `herdr-phone`
    `toolDetail`) and **M2** (Herdr `sheaf/commands-parse.mjs` + `commands-feed.mjs`).
 4. Ship `node/herdr/{bind,attention,send}.ts` (time-ranged `Binding`, per-session append-only

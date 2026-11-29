@@ -9,7 +9,7 @@
     "build": "tsc -b",
     "typecheck": "tsc -b --noEmit",
     "clean": "rm -rf packages/*/dist packages/*/*.tsbuildinfo",
-    "test": "node --test packages/core/test/*.test.mjs packages/node/test/*.test.mjs packages/cli/test/*.test.mjs"
+    "test": "node --test --test-timeout=120000 packages/core/test/*.test.mjs packages/node/test/*.test.mjs packages/cli/test/*.test.mjs"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",
