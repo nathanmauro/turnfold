@@ -547,19 +547,22 @@ test('a request with anything unknown in it, at any depth, never reaches the aut
 });
 
 // Any control character, or a bidi control: what could move a cursor or turn text around.
-const SHOWN_LINE_UNSAFE = /[\u0000-\u001f\u007f-\u009f؜‎‏‪-‮⁦-⁩]/;
+const SHOWN_LINE_UNSAFE =
+  /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/;
 // The same, but a line feed and a tab are kept in text of more than one line.
-const SHOWN_TEXT_UNSAFE = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f؜‎‏‪-‮⁦-⁩]/;
+const SHOWN_TEXT_UNSAFE =
+  /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/;
+
+// A carriage return and an erase-line rewrite the line above; U+202E turns text around.
+const EVIL = 'x\r\u001b[2Kgone\u202e';
 
 test('text a person decides on cannot carry terminal controls, whatever the spec said', async (t) => {
-  // A carriage return and an erase-line rewrite the line above; U+202E turns text around.
-  const evil = 'x\r\u001b[2Kgone‮';
-  const world = await makeWorld(t, { [evil]: '1' }, { failOn: evil });
+  const world = await makeWorld(t, { [EVIL]: '1' }, { failOn: EVIL });
   const plan = world.provider.plan;
 
   world.provider.plan = async (...args) => {
     const planned = await plan(...args);
-    const changes = planned.changes.map((change) => ({ ...change, summary: `adds ${evil}` }));
+    const changes = planned.changes.map((change) => ({ ...change, summary: `adds ${EVIL}` }));
 
     return { ...planned, changes };
   };
@@ -601,7 +604,7 @@ test('text a person decides on cannot carry terminal controls, whatever the spec
 
   // A provider that cannot plan is quoted in a refusal.
   world.provider.plan = async () => {
-    throw new InfraProviderError(`no plan for ${evil}\nsecond line`);
+    throw new InfraProviderError(`no plan for ${EVIL}\nsecond line`);
   };
 
   const refused = await client.execute(makeRef({ op: 'infra_plan' }));
@@ -609,6 +612,33 @@ test('text a person decides on cannot carry terminal controls, whatever the spec
   assert.equal(refused.reason, 'plan_failed');
   assertShown(refused.detail, 'a refusal');
   assert.match(refused.detail, /\nsecond line$/, 'a line feed is kept in text of many lines');
+});
+
+test('what a plan would delete is named as it is shown, not as the spec spelled it', async (t) => {
+  const world = await makeWorld(t, { 'a.txt': '1', [EVIL]: '1' });
+  const client = inProcess(serve, { authority: world.authority, allow: ['infra_apply'] });
+
+  const planned = await client.execute(makeRef({ op: 'infra_plan' }));
+  const apply = makeRef({ op: 'infra_apply', planHash: planned.data.planHash });
+  const asked = await client.execute(apply);
+  const applied = await client.execute({ ...apply, confirmToken: asked.confirmToken });
+
+  assert.equal(applied.outcome, 'done');
+
+  // Out of the spec, the file is a delete: the one change a person cannot take back.
+  writeSpec(world.specRoot, { 'a.txt': '1' });
+
+  const removal = await client.execute(makeRef({ op: 'infra_plan' }, 1));
+
+  assert.deepEqual(removal.data.summary, { add: 0, change: 0, destroy: 1 });
+  assert.deepEqual(removal.data.irreversible, ['file.xgone']);
+
+  const askedAgain = await client.execute(
+    makeRef({ op: 'infra_apply', planHash: removal.data.planHash }, 1)
+  );
+
+  assert.equal(askedAgain.reason, 'needs_confirmation');
+  assert.deepEqual(askedAgain.data.irreversible, ['file.xgone']);
 });
 
 test('a client that never builds a ref: it sends back the one an action carried', async (t) => {

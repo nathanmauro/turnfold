@@ -2368,7 +2368,8 @@ something and 3 wait. Everything is folded into revision 1, which is still unpub
    revision (line feed and tab kept; the ledger keeps the raw log). Every action's label
    passes the same filter in `withSafety`. Rule 19 names those fields and says command text,
    `present_text` text and a copy's `inline` are not cleaned. Tested with an address and a
-   summary holding `\r`, `ESC[2K` and U+202E, end to end to `infra.status`.
+   summary holding `\r`, `ESC[2K` and U+202E, end to end to `infra.status`, and with a
+   delete of that address for `irreversible`.
 5. **A revert whose plan is empty was undefined. Accepted as text.** The authority already
    answered `done` with no receipt and left the working spec as it was (G6 comes before the
    spec is written). `OpInfraRevert` now says so, and that a dirty working spec is refused
@@ -2417,7 +2418,7 @@ something and 3 wait. Everything is folded into revision 1, which is still unpub
     anywhere under `ActionRef`, an `Op*` or a `Target*` definition is a break unless its
     pointer is in `REVIEWED_REF_ADDITIONS` (empty today).
 
-The 10 mutants of these fixes were each run and each failed a test.
+The 11 mutants of these fixes were each run and each failed a test.
 
 Next: a `cockpit-svc` provider behind the same `InfraProvider` seam, which needs a read-only
 plan verb in `cockpit-svc` first.

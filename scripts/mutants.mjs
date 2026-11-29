@@ -278,6 +278,13 @@ const MUTANTS = [
     SERVE,
   ],
   [
+    'authority: a delete is named as the provider gave it',
+    'packages/node/src/authority/execute.ts',
+    '.map((change) => sanitizeDisplayLine(change.address));',
+    '.map((change) => change.address);',
+    SERVE,
+  ],
+  [
     'authority: a refusal quotes a provider as it was',
     'packages/node/src/authority/execute.ts',
     '{ detail: sanitizeDisplayText(detail) }',
