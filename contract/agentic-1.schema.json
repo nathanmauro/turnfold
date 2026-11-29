@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:agentic-sdk:schema:agentic-1",
   "title": "agentic/1",
-  "description": "The contract between the Agentic Engineer SDK and anything that drives it: every line of ae serve --stdio and every document ae prints with --json. This file is the source. The TypeScript types are checked against it, the server validates requests with it, and the tests validate every response with it. Print it with ae schema.",
+  "description": "The agentic/1 contract: every line a server speaks over stdio, and every document its command line prints as JSON. This file is the source of both. ae, the reference server, prints it with ae schema.",
   "x-agentic": {
     "schema": "agentic/1",
     "revision": 1,
@@ -17,7 +17,7 @@
       "x-agentic-verbatim marks a value that is sent back. A reader checks its JSON type and nothing inside it, never applies the rules for responses inside it, and sends back the JSON value that arrived, unknown properties and all. The value is what a JSON parser yields: key order, white space and how a number or a string is spelled are not part of it, everything else is. To show what one says, it reads a copy.",
       "enum is used only where the list can never grow, and x-agentic-closed says why. A oneOf that carries x-agentic-closed can never gain a member, and a member it lacks is invalid for every reader.",
       "x-agentic-stability sits on a definition and nowhere else: experimental marks a shape that may still change, unstable one whose contents are never promised. A reader checks a value of a shape its own file marks either way for its JSON type and, in a union, its discriminator, and for nothing else: it may show the value and never acts on what is inside. A client does not write one; inside a ref a server issued it goes back with the ref, untouched.",
-      "A property named ...Units counts UTF-16 code units of the text it measures, the unit previews are cut in. It is a size to show and compare, never an offset into anything.",
+      "A property named ...Units counts UTF-16 code units of the text it measures, the unit previews are cut in, unless its description says otherwise. It is a size to show and compare, never an offset into anything.",
       "A description is part of the promise. Where it says what a value means, in what order things come or how they are counted, a peer may rely on it, and it is frozen with the shape it describes.",
       "x-agentic-brand names a kind of value that code written from this file should not mix with another kind. It changes nothing about which values are valid.",
       "additionalProperties false is written on the shapes that occur only in a request. A shape that occurs in a response as well (an ActionRef and everything inside it) does not carry it, and rule 0 closes it in a request all the same: a server validates with something that knows which of the two it is reading.",
@@ -234,12 +234,12 @@
     },
     "SessionSelector": {
       "type": "string",
-      "description": "Names one session: a SessionUri without a fragment, a session id, or a prefix of an id. Tried in that order. A session id is a SessionFact's nativeId. A uri or a full id matches exactly; a prefix must match a single session, and one that matches several is not_found, as is a full id that sessions of two harnesses share. A subagent's session is named by its uri and by nothing else. Never a path.",
+      "description": "Names one session: a SessionUri without a fragment, a session id, or a prefix of an id. Tried in that order. A session id is a SessionFact's nativeId. A uri or a full id matches exactly; a prefix must match a single session, and one that matches several names none, as does a full id that sessions of two harnesses share. A subagent's session is named by its uri and by nothing else. Never a path.",
       "pattern": "^(agent://[a-z][a-z0-9-]{0,31}/[A-Za-z0-9][A-Za-z0-9._-]{0,127}(/sub/[A-Za-z0-9][A-Za-z0-9._-]{0,127}){0,4}|[A-Za-z0-9][A-Za-z0-9._-]{0,127})$"
     },
     "CommandSelector": {
       "type": "string",
-      "description": "Names one command of the session the request names. Text made only of the ASCII digits 0 to 9 is a one-based index and nothing else, read as a decimal number whatever zeros lead it: the command's place among the commands of that session itself, every branch included and its subagents' left out, in the order they were issued. An index holds for as long as the transcript only grows; 0 and an index past the end are not_found. Text that starts with = is the id after it, exactly; that is how to name an id the server handed out. Any other text is an id, or else a prefix of an id. An id is looked for among the session's own commands, then among those of its subagents at any depth. A prefix is looked for only when no id matched, in the same two places in the same order. The first place where anything matches decides: one match is the command, and more than one is not_found.",
+      "description": "Names one command of the session the request names. Text made only of the ASCII digits 0 to 9 is a one-based index and nothing else, read as a decimal number whatever zeros lead it: the command's place among the commands of that session itself, every branch included and its subagents' left out, in the order they were issued. An index holds for as long as the transcript only grows; 0 and an index past the end are not_found. Text that starts with = is the id after it, exactly; that is how to name an id the server handed out. Any other text is an id, or else a prefix of an id. An id is looked for among the session's own commands, then among those of its subagents at any depth. A prefix is looked for only when no id matched, in the same two places in the same order. The first place where anything matches decides: one match is the command, and more than one names none.",
       "minLength": 1,
       "maxLength": 1024
     },
@@ -614,8 +614,8 @@
           "const": "running"
         },
         "background": {
-          "type": "boolean",
-          "description": "The command was asked to run in the background. Codex never says, so for Codex it is false."
+          "type": ["boolean", "null"],
+          "description": "The command was asked to run in the background. null when the harness does not say, as Codex never does."
         }
       },
       "required": ["phase", "background"]
@@ -724,7 +724,7 @@
         },
         "mergedUnits": {
           "type": "integer",
-          "description": "Length of the output as one stream, as the harness recorded it: UTF-16 code units, or for output the harness moved to a side file, the size it gives for that file. Not always stdoutUnits and stderrUnits added up.",
+          "description": "Length of the output as one stream, as the harness recorded it: UTF-16 code units, or for output the harness moved to a side file, the size it gives for that file, which may be bytes. Not always stdoutUnits and stderrUnits added up.",
           "minimum": 0,
           "maximum": 9007199254740991
         },
@@ -1538,7 +1538,7 @@
         },
         "cliArgv": {
           "type": "array",
-          "description": "The same request as an ae command line, for a surface that can only spawn: element 0 is the program name, \"ae\", and the rest are its arguments. To confirm, run the same argv with --confirm and the token added at the end. Absent when there is none.",
+          "description": "The same request as an ae command line, for a surface that can only spawn: element 0 is the program the server names for its own command line (ae names itself), and the rest are its arguments. To confirm, run the same argv with --confirm and the token added at the end. Absent when there is none.",
           "items": {
             "type": "string"
           }
@@ -1637,11 +1637,11 @@
       "properties": {
         "address": {
           "type": "string",
-          "description": "The provider's address for what changes, cleaned for display as rule 19 says. A Terraform output is output.<name>."
+          "description": "The provider's address for what changes, cleaned for display as rule 19 says (rules are numbered from 0). An output is named as its provider names it, output.<name> for Terraform."
         },
         "action": {
           "type": "string",
-          "description": "replace is a delete and a create. A Terraform forget, which stops managing a resource without destroying it, is shown and counted as a delete.",
+          "description": "replace is a delete and a create. A change that stops managing a resource without destroying it, such as a Terraform forget, is shown and counted as a delete.",
           "x-agentic-known": ["create", "update", "delete", "replace", "adopt"],
           "x-agentic-unknown": "replace"
         },
@@ -1654,7 +1654,7 @@
     },
     "InfraPlanSummary": {
       "type": "object",
-      "description": "How many resources a plan adds, changes and destroys, as Terraform counts them: outputs are not counted, a replace counts as one add and one destroy, and an adopt as none of the three.",
+      "description": "How many resources a plan adds, changes and destroys. Outputs are not counted, a replace counts as one add and one destroy, and an adopt as none of the three.",
       "properties": {
         "add": {
           "type": "integer",
@@ -2125,7 +2125,7 @@
         },
         "harness": {
           "$ref": "#/$defs/Harness",
-          "description": "Keep sessions of this harness only. A harness the server does not read lists none."
+          "description": "Keep sessions of this harness only. A known harness the server does not read lists none; a value that is not a known harness is bad_params, as rule 0 has it for any request."
         }
       },
       "required": [],
@@ -2454,16 +2454,16 @@
       "description": "The check of one transcript.",
       "properties": {
         "path": {
-          "type": "string",
-          "description": "Where the transcript is on the server's disk. Display only."
+          "type": ["string", "null"],
+          "description": "Where the transcript is on the server's disk, or null when the harness keeps none. Display only."
         },
         "nativeId": {
           "type": "string",
           "description": "The id the harness itself uses for the session."
         },
         "sizeBytes": {
-          "type": "integer",
-          "description": "Size of the transcript in bytes when it was found. A transcript still being written may have grown by the time it is read.",
+          "type": ["integer", "null"],
+          "description": "Size of the transcript in bytes when it was found, or null when the harness keeps none. A transcript still being written may have grown by the time it is read.",
           "minimum": 0,
           "maximum": 9007199254740991
         },
@@ -2482,7 +2482,7 @@
       "properties": {
         "conservationOk": {
           "type": "boolean",
-          "description": "The verdict. True when the lines of the transcript come to the lines the fold counted: consumed, ignored as known, unknown, malformed, or held back as a partial last line."
+          "description": "The verdict. True when the records of the transcript come to the records the fold counted: consumed, ignored as known, unknown, malformed, or held back as a partial last line."
         },
         "filesScanned": {
           "type": "integer",

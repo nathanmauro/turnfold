@@ -516,7 +516,7 @@ export function normalizeHookCommand(input: HookCommandInput): NormalizedHookCom
     phase: 'settled',
     outcome: failed ? 'failed' : 'ok',
     exitCode: typeof input.exitCode === 'number' ? input.exitCode : null,
-    exitEvidence: typeof input.exitCode === 'number' ? 'parsed' : 'none',
+    exitEvidence: typeof input.exitCode === 'number' ? 'native' : 'none',
     background: false,
   };
 

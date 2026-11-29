@@ -57,7 +57,7 @@ export type ExitEvidence = 'native' | 'parsed' | 'none';
 
 export type CommandPhase =
   | { readonly phase: 'awaiting_approval' }
-  | { readonly phase: 'running'; readonly background: boolean }
+  | { readonly phase: 'running'; readonly background: boolean | null }
   | {
       readonly phase: 'settled';
       readonly outcome: CommandOutcome;

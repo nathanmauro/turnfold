@@ -131,9 +131,10 @@ export interface ReadCommandOutputResult {
 }
 
 export interface DoctorFileReport {
-  readonly path: string;
+  /** null when the harness keeps no transcript file, as the contract allows. */
+  readonly path: string | null;
   readonly nativeId: string;
-  readonly sizeBytes: number;
+  readonly sizeBytes: number | null;
   readonly conservationOk: boolean;
   readonly diagnostics: FoldDiagnostics;
 }

@@ -28,15 +28,15 @@
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
-      "import": "./dist/index.js"
+      "default": "./dist/index.js"
     },
     "./fold": {
       "types": "./dist/fold/index.d.ts",
-      "import": "./dist/fold/index.js"
+      "default": "./dist/fold/index.js"
     },
     "./contract": {
       "types": "./dist/contract/index.d.ts",
-      "import": "./dist/contract/index.js"
+      "default": "./dist/contract/index.js"
     }
   },
   "sideEffects": false,

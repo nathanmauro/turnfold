@@ -60,7 +60,7 @@ export type ConfirmToken = string & { readonly __brand: 'ConfirmToken' };
 /**
  * Names one session: a SessionUri without a fragment, a session id, or a prefix of an id. Tried in
  * that order. A session id is a SessionFact's nativeId. A uri or a full id matches exactly; a
- * prefix must match a single session, and one that matches several is not_found, as is a full id
+ * prefix must match a single session, and one that matches several names none, as does a full id
  * that sessions of two harnesses share. A subagent's session is named by its uri and by nothing
  * else. Never a path.
  */
@@ -76,7 +76,7 @@ export type SessionSelector = string;
  * prefix of an id. An id is looked for among the session's own commands, then among those of its
  * subagents at any depth. A prefix is looked for only when no id matched, in the same two places in
  * the same order. The first place where anything matches decides: one match is the command, and
- * more than one is not_found.
+ * more than one names none.
  */
 export type CommandSelector = string;
 
@@ -282,8 +282,11 @@ export type PhaseAwaitingApproval = {
 /** The command has started and has no result yet. */
 export type PhaseRunning = {
   readonly phase: 'running';
-  /** The command was asked to run in the background. Codex never says, so for Codex it is false. */
-  readonly background: boolean;
+  /**
+   * The command was asked to run in the background. null when the harness does not say, as Codex
+   * never does.
+   */
+  readonly background: boolean | null;
 };
 
 /** The command has a result. */
@@ -343,8 +346,8 @@ export type OutputFact = {
   readonly stderrUnits?: number;
   /**
    * Length of the output as one stream, as the harness recorded it: UTF-16 code units, or for
-   * output the harness moved to a side file, the size it gives for that file. Not always
-   * stdoutUnits and stderrUnits added up.
+   * output the harness moved to a side file, the size it gives for that file, which may be bytes.
+   * Not always stdoutUnits and stderrUnits added up.
    */
   readonly mergedUnits?: number;
   /** The output holds a terminal escape, a C1 control or a bidi control. */
@@ -784,8 +787,9 @@ export type EffectInvoke = {
   readonly ref: ActionRef;
   /**
    * The same request as an ae command line, for a surface that can only spawn: element 0 is the
-   * program name, "ae", and the rest are its arguments. To confirm, run the same argv with
-   * --confirm and the token added at the end. Absent when there is none.
+   * program the server names for its own command line (ae names itself), and the rest are its
+   * arguments. To confirm, run the same argv with --confirm and the token added at the end. Absent
+   * when there is none.
    */
   readonly cliArgv?: readonly string[];
 };
@@ -828,13 +832,13 @@ export type ActionDescriptor = {
 /** One resource or output a plan would change. */
 export type InfraPlanChange = {
   /**
-   * The provider's address for what changes, cleaned for display as rule 19 says. A Terraform
-   * output is output.<name>.
+   * The provider's address for what changes, cleaned for display as rule 19 says (rules are
+   * numbered from 0). An output is named as its provider names it, output.<name> for Terraform.
    */
   readonly address: string;
   /**
-   * replace is a delete and a create. A Terraform forget, which stops managing a resource without
-   * destroying it, is shown and counted as a delete.
+   * replace is a delete and a create. A change that stops managing a resource without destroying
+   * it, such as a Terraform forget, is shown and counted as a delete.
    */
   readonly action: 'create' | 'update' | 'delete' | 'replace' | 'adopt';
   /**
@@ -845,8 +849,8 @@ export type InfraPlanChange = {
 };
 
 /**
- * How many resources a plan adds, changes and destroys, as Terraform counts them: outputs are not
- * counted, a replace counts as one add and one destroy, and an adopt as none of the three.
+ * How many resources a plan adds, changes and destroys. Outputs are not counted, a replace counts
+ * as one add and one destroy, and an adopt as none of the three.
  */
 export type InfraPlanSummary = {
   /** Resources the plan creates. */
@@ -1102,7 +1106,10 @@ export type SessionsParams = {
    * Keep sessions whose working directory, title or projectSlug contains this text, ignoring case.
    */
   readonly project?: string;
-  /** Keep sessions of this harness only. A harness the server does not read lists none. */
+  /**
+   * Keep sessions of this harness only. A known harness the server does not read lists none; a
+   * value that is not a known harness is bad_params, as rule 0 has it for any request.
+   */
   readonly harness?: Harness;
 };
 
@@ -1269,15 +1276,18 @@ export type OutputResult = {
 
 /** The check of one transcript. */
 export type DoctorFile = {
-  /** Where the transcript is on the server's disk. Display only. */
-  readonly path: string;
+  /**
+   * Where the transcript is on the server's disk, or null when the harness keeps none. Display
+   * only.
+   */
+  readonly path: string | null;
   /** The id the harness itself uses for the session. */
   readonly nativeId: string;
   /**
-   * Size of the transcript in bytes when it was found. A transcript still being written may have
-   * grown by the time it is read.
+   * Size of the transcript in bytes when it was found, or null when the harness keeps none. A
+   * transcript still being written may have grown by the time it is read.
    */
-  readonly sizeBytes: number;
+  readonly sizeBytes: number | null;
   readonly conservationOk: boolean;
   readonly diagnostics: Diagnostics;
 };
@@ -1285,7 +1295,7 @@ export type DoctorFile = {
 /** Whether every line of every checked transcript was accounted for. */
 export type DoctorResult = {
   /**
-   * The verdict. True when the lines of the transcript come to the lines the fold counted:
+   * The verdict. True when the records of the transcript come to the records the fold counted:
    * consumed, ignored as known, unknown, malformed, or held back as a partial last line.
    */
   readonly conservationOk: boolean;

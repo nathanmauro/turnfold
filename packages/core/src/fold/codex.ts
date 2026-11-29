@@ -978,7 +978,7 @@ function summaryOf(raw: unknown): string {
 /** A command's state as the client recorded it: its exit code is the real one. */
 function nativePhaseOf(status: string | undefined, exitCode: number | null): CommandPhase {
   if (status === 'in_progress') {
-    return { phase: 'running', background: false };
+    return { phase: 'running', background: null };
   }
 
   if (status === 'declined') {
@@ -1141,7 +1141,7 @@ function foldCommandCall(
     command: stringOf(args.cmd) ?? '',
     cwd: workdir ? fileUriToPath(workdir) : state.cwd,
     ...(commentaryItemId ? { commentaryItemId } : {}),
-    state: { phase: 'running', background: false },
+    state: { phase: 'running', background: null },
     output: { streams: 'merged', source: 'transcript', sourceComplete: true },
   };
 

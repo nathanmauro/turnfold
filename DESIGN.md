@@ -2643,7 +2643,7 @@ writes, and `reasoningTokens` is part of `outputTokens`), activity and turns, ou
 (UTF-16 code units, as the harness recorded them) and previews, durations, exit codes, infra
 counts and sequences, and doctor's verdict, which is a sum and says so. `SessionsParams` takes
 `harness`, and `sessions` and `doctor --recent` rank by last activity whatever the number of
-harnesses (`doctor` with one harness used to take files by mtime). Digest sha256:4231a654.
+harnesses (`doctor` with one harness used to take files by mtime).
 
 Three bugs it found are fixed, each with a test and a mutant: a Codex command whose status the
 fold does not know settled as `ok` (now `unresolved`, or `failed` on a failing exit code); a
@@ -2666,5 +2666,44 @@ Known, not fixed:
   JSON, and it has no `hasAnsi`, no denial and no exit code.
 - `persistedOutputSize`, the size Claude gives for output it moved to a side file, may count
   bytes where everything else counts UTF-16 code units.
-- A hook's exit code, which the hook passes as a field, has `exitEvidence: parsed`.
 - `stdoutPreview` and `stderrPreview` never come from `explain`, which reads the merged stream.
+
+**The pre-publish red-team (2026-11-29).** One stateless read (`ask-logos --mode redteam`) of
+the README, the contract README, the schema and the manifests, asking what publishing would
+lock in. Its verdict: the wire is ready, and the release was not. Fixed before publishing:
+
+- Not known is null, not a value: `PhaseRunning.background` is null where the harness does not
+  say (Codex never does), and `DoctorFile.path` and `sizeBytes` are nullable as
+  `SessionListItem`'s already were, so a harness without transcript files can be checked.
+- The contract no longer names the reference binary: `EffectInvoke.cliArgv` starts with the
+  program the server names for its own command line.
+- The profile line on `...Units` allows a description to say otherwise, and `mergedUnits` says
+  a side file's size may be bytes.
+- `SessionsParams.harness` says which unknown value lists none (a known harness this server
+  does not read) and which is `bad_params` (anything else).
+- A prefix that matches several sessions or commands "names none" rather than being frozen as
+  `not_found`, so a later revision may give ambiguity a code of its own (`WireErrorCode` is
+  open).
+- Infra descriptions are provider-neutral, with Terraform as the example; rule references say
+  rules count from 0; the root description no longer names an implementation.
+- A hook's exit code is `native`: the hook reports it as a field.
+- The manifests export `default`, not `import`, so `require()` works on Node 24, and drop the
+  `json-rpc` keyword (a `jsonrpc` member ends a connection).
+
+Not taken, and why:
+
+- Marking every infra shape experimental. `ae` produces no experimental shape, so it would take
+  `ae infra` off the wire. The descriptions are neutral instead.
+- Nullable `InfraPlan.specPath` and `InfraStackRecord.specRoot`. The authority restores a spec
+  directory and refuses on `spec_dirty`; a provider with no spec on disk is not one it can
+  drive.
+- Removing known values nothing produces yet (`antigravity`, `raw`/`diff`/`image`, unused
+  action ids and refusal codes). They are open enums, a reader already maps them, and
+  `SessionUri` does not spell harnesses out.
+
+For Nathan before publishing, not code: whether `agent://` and `urn:agentic-sdk:` are the
+names to freeze, that the `@agentic-sdk` npm scope is his, which GitHub owner the repo lives
+under, and whether 0.1.0 goes out from CI with provenance (a version published without it
+never gains it). Publish with pnpm: `npm publish` would ship `workspace:*` as written.
+
+Digest sha256:d9114f2b.

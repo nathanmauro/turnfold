@@ -1059,7 +1059,7 @@ function handleOversizedRow(
         command: tu.command ?? '',
         cwd: state.cwd,
         ...(tu.description ? { explicitDescription: tu.description } : {}),
-        state: { phase: 'running', background: false },
+        state: { phase: 'running', background: null },
         output: { streams: 'merged', source: 'transcript', sourceComplete: true },
       };
 

@@ -2,7 +2,7 @@
 
 ## 0.1.0 (unreleased)
 
-The first release. Contract `agentic/1`, revision 1, digest `sha256:4231a654`.
+The first release. Contract `agentic/1`, revision 1, digest `sha256:d9114f2b`.
 
 - `@agentic-sdk/core`: the session, turn and command model; folds for Claude Code transcripts
   and Codex rollouts; command views, shell parsing and risk; the `agentic/1` JSON Schema, its

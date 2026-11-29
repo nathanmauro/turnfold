@@ -419,7 +419,11 @@ test('a command with a status the fold does not know is unresolved, not ok', () 
     completed('exec-new-status-ok', 'cancelled', 0),
     completed('exec-new-status-exit', 'cancelled', 3),
     completed('exec-done', 'completed', 0),
+    completed('exec-running', 'in_progress', null),
   ]);
+
+  // Codex never says whether a command was sent to the background, which is not "no".
+  assert.deepEqual(command(mat, 'exec-running').state, { phase: 'running', background: null });
 
   assert.deepEqual(command(mat, 'exec-new-status').state, { phase: 'unresolved' });
   assert.deepEqual(command(mat, 'exec-new-status-ok').state, { phase: 'unresolved' });

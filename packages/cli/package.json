@@ -7,8 +7,7 @@
     "claude-code",
     "codex",
     "cli",
-    "ndjson",
-    "json-rpc"
+    "ndjson"
   ],
   "license": "Apache-2.0",
   "author": "Nathan Mauro",
@@ -31,7 +30,7 @@
   "exports": {
     ".": {
       "types": "./dist/cli.d.ts",
-      "import": "./dist/cli.js"
+      "default": "./dist/cli.js"
     }
   },
   "dependencies": {
