@@ -1532,7 +1532,8 @@ specDigest, changes[{address, fingerprint}]}`. Both halves are needed. The spec 
   `*.tf`, `*.tf.json`, `*.tfvars[.json]` and `.terraform.lock.hcl`; state files and
   `.terraform/` are never snapshotted or restored.
 - **State on disk:** `$AGENTIC_STATE_DIR` (default `~/.agentic/state`) `/infra/<stack>/`
-  holds `stack.json`, `hmac.key`, `confirm.json` (one outstanding token), `blobs/` and
+  holds `stack.json`, `hmac.key`, `confirm/` (one file per outstanding token, named by its
+  hash; expired ones are pruned and at most 32 are kept), `blobs/` and
   `ledger/` (`<seq>.intent.json`, `<seq>.child.json`, `<seq>.outcome.json`, sequence
   zero-padded to six digits).
 - **Action descriptors** (`resolveInfraActions`) carry `cliArgv` of `['ae','infra',...]`, never
@@ -2293,10 +2294,8 @@ Found on the way, in the wire, and fixed with a test each:
 
 Not done, and known:
 
-- One confirm token per stack, and presenting any string spends it. Two clients confirming
-  on one stack cancel each other, and a provider whose plan hash is not stable asks for
-  ever; the rule tells an unattended client to stop the second time.
-- `headStatus` trusts its own pid without checking the process start time.
+- A provider whose plan hash is not stable asks for confirmation for ever; the rule tells an
+  unattended client to stop the second time.
 - A dirty working spec is still offered a revert that can only be refused `spec_dirty`.
 - Between the second `spec_dirty` check and the write after the claim there is no lock on
   the working tree: an edit landing in that window, a few synchronous calls wide, is
@@ -2313,6 +2312,14 @@ revision is planned apart from it, so a read never writes it, and two processes,
 an edit made mid-plan cannot leave it on the wrong spec (tests: plans of an earlier revision
 across processes and kills; a revert edited while it plans; real Terraform refusing a spec
 that names its own absolute path). No frozen sentence changed.
+
+Also done: a stack keeps one token per confirmation asked for, so two clients confirming on
+one stack no longer cancel each other, and a string that is not a token spends nothing (it
+used to burn the outstanding one, which let any client cancel another's confirmation). An
+intent that carries this process's pid but another start time is an earlier process the
+kernel gave the same pid; it is judged like any other writer, so the provider it left
+running still owns the stack. The mutation checks are `pnpm mutants` (`scripts/mutants.mjs`),
+each run in its own process group under a deadline; 25 of 25 are caught.
 
 Next: a `cockpit-svc` provider behind the same `InfraProvider` seam, which needs a read-only
 plan verb in `cockpit-svc` first.

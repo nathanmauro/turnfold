@@ -6,7 +6,13 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { holdToContract } from '../../core/test/helpers/contract.mjs';
-import { StackLedger, createAuthority, specDigest } from '../dist/index.js';
+import {
+  StackLedger,
+  createAuthority,
+  isConfirmTokenOutstanding,
+  processStartTime,
+  specDigest,
+} from '../dist/index.js';
 import {
   applyCount,
   fakeProvider,
@@ -273,15 +279,15 @@ test('a confirm token is single-use, expires, and is bound to op, plan and state
   assert.equal(late.reason, 'needs_confirmation');
   assert.notEqual(late.confirmToken, expired);
 
-  // A made-up token burns the outstanding one, so the real token no longer works either.
+  // A made-up token is asked about again and spends nothing: a string anyone can send must
+  // not cancel someone else's confirmation. Two clients asking at once both keep theirs.
   const real = await ask();
+  const other = await ask();
   const guessed = await world.authority.execute(makeRef(applyOp, 1, 'not-the-token'));
 
   assert.equal(guessed.reason, 'needs_confirmation');
-
-  const afterGuess = await world.authority.execute(makeRef(applyOp, 1, real));
-
-  assert.equal(afterGuess.reason, 'needs_confirmation');
+  assert.equal(isConfirmTokenOutstanding(join(world.stateDir, 'infra', 'demo'), real), true);
+  assert.equal(isConfirmTokenOutstanding(join(world.stateDir, 'infra', 'demo'), other), true);
 
   // Confirm one plan, apply another: the token for the a=2 plan must not apply an a=3 plan,
   // even though the a=3 hash in the ref is correct for the spec as it now stands.
@@ -794,7 +800,7 @@ test('a cancel before the claim refuses cancelled and leaves no ledger record', 
   const plan = await world.plan();
   const op = { op: 'infra_apply', planHash: plan.planHash };
   const token = (await world.authority.execute(makeRef(op, 0))).confirmToken;
-  const tokenFile = join(world.stateDir, 'infra', 'demo', 'confirm.json');
+  const stackDirectory = join(world.stateDir, 'infra', 'demo');
 
   // Cancelled before it started: the provider is never run and the token is not spent.
   const before = readEvents(world.metaDir).length;
@@ -809,7 +815,7 @@ test('a cancel before the claim refuses cancelled and leaves no ledger record', 
   assert.equal(early.receipt, undefined);
   assert.equal(early.confirmToken, undefined);
   assert.deepEqual(readEvents(world.metaDir).slice(before), []);
-  assert.equal(existsSync(tokenFile), true);
+  assert.equal(isConfirmTokenOutstanding(stackDirectory, token), true);
 
   // Cancelled while the plan runs: the plan is stopped, not waited for. A minute-long plan
   // that comes back at once was cancelled, whatever the machine's load.
@@ -829,7 +835,7 @@ test('a cancel before the claim refuses cancelled and leaves no ledger record', 
   assert.equal(readEvents(world.metaDir).at(-1).event, 'plan-cancelled');
 
   // This time the token went with the request: it was consumed before the plan began.
-  assert.equal(existsSync(tokenFile), false);
+  assert.equal(isConfirmTokenOutstanding(stackDirectory, token), false);
 
   const replay = await world.authority.execute(makeRef(op, 0, token));
 
@@ -1146,4 +1152,42 @@ test('a reused pid is not mistaken for the writer or the provider it replaced', 
 
   assert.equal(ledger.claim(noStart), true);
   assert.equal(world.authority.status('demo').head, 'in_progress');
+});
+
+test('an earlier process that had this pid is not taken for this one', async (t) => {
+  const world = await makeWorld(t, { 'a.txt': '1' });
+
+  assert.equal((await world.applyConfirmed()).outcome, 'done');
+
+  // An earlier writer had this pid and died; the provider it started is still applying.
+  const provider = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], {
+    stdio: 'ignore',
+  });
+
+  t.after(() => provider.kill('SIGKILL'));
+
+  await new Promise((resolve) => provider.once('spawn', resolve));
+
+  const ledger = new StackLedger(join(world.stateDir, 'infra', 'demo'));
+  const head = ledger.head().intent;
+  const earlier = { ...head, seq: 2, pid: process.pid, processStart: 'Thu Jan  1 00:00:00 1970' };
+
+  assert.equal(ledger.claim(earlier), true);
+
+  ledger.recordChild({ seq: 2, pid: provider.pid, processStart: processStartTime(provider.pid) });
+
+  // Its provider still owns the stack, so no second writer may start.
+  assert.equal(world.authority.status('demo').head, 'in_progress');
+
+  const plan = await world.plan();
+  const apply = makeRef({ op: 'infra_apply', planHash: plan.planHash }, 2);
+
+  assert.equal((await world.authority.execute(apply)).reason, 'owned_elsewhere');
+
+  const exited = new Promise((resolve) => provider.once('exit', resolve));
+
+  provider.kill('SIGKILL');
+  await exited;
+
+  assert.equal(world.authority.status('demo').head, 'in_doubt');
 });

@@ -1,17 +1,23 @@
-import { randomBytes, timingSafeEqual } from 'node:crypto';
-import { existsSync, readFileSync, unlinkSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, unlinkSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
 import { canonicalJson, sha256Hex } from './planhash.js';
 import { writeFileAtomic } from './stack.js';
 
 /**
- * One outstanding confirm token per stack. The token proves that what was confirmed is what
- * runs: it is bound to the stack, the op kind, the plan hash, the ledger sequence and (for a
- * revert) the target revision. It does not prove a human was present; that is the surface's
- * job.
+ * Confirm tokens. A token proves that what was confirmed is what runs: it is bound to the
+ * stack, the op kind, the plan hash, the ledger sequence and (for a revert) the target
+ * revision. It does not prove a human was present; that is the surface's job.
+ *
+ * Each outstanding token is its own file, named by the hash of the token, so two clients
+ * confirming on one stack do not cancel each other, and a string that is not a token spends
+ * nothing. Removing the file is the spend: of two racing callers only one can win it.
  */
 
-const CONFIRM_FILE = 'confirm.json';
+const CONFIRM_DIR = 'confirm';
+
+/** Past this many outstanding tokens on a stack, the oldest go first. */
+const MAX_OUTSTANDING = 32;
 
 export interface ConfirmBinding {
   readonly stack: string;
@@ -22,9 +28,8 @@ export interface ConfirmBinding {
 }
 
 interface StoredToken {
-  readonly tokenHash: string;
   readonly bind: string;
-  readonly mintedAtMs?: number;
+  readonly mintedAtMs: number;
   readonly expiresAtMs: number;
 }
 
@@ -34,32 +39,91 @@ export interface ConfirmProof {
   readonly consumedAtMs: number;
 }
 
+const TOKEN_FILE_RE = /^[0-9a-f]{64}\.json$/;
+
 function bindingDigest(binding: ConfirmBinding): string {
   return sha256Hex(canonicalJson(binding));
 }
 
-/** Mints a token for `binding`, replacing any token already outstanding for the stack. */
+function tokenPath(dir: string, token: string): string {
+  return join(dir, CONFIRM_DIR, `${sha256Hex(token)}.json`);
+}
+
+function readStored(path: string): StoredToken | null {
+  try {
+    return JSON.parse(readFileSync(path, 'utf8')) as StoredToken;
+  } catch {
+    return null;
+  }
+}
+
+function removeQuietly(path: string): void {
+  try {
+    unlinkSync(path);
+  } catch {
+    // Spent or pruned by someone else.
+  }
+}
+
+/** Drops expired tokens, then the oldest while more than `keep` remain. */
+function prune(confirmDir: string, nowMs: number, keep: number): void {
+  const live: { path: string; mintedAtMs: number }[] = [];
+
+  for (const name of readdirSync(confirmDir)) {
+    if (!TOKEN_FILE_RE.test(name)) {
+      continue;
+    }
+
+    const path = join(confirmDir, name);
+    const stored = readStored(path);
+
+    if (!stored || nowMs >= stored.expiresAtMs) {
+      removeQuietly(path);
+
+      continue;
+    }
+
+    live.push({ path, mintedAtMs: stored.mintedAtMs });
+  }
+
+  live.sort((a, b) => a.mintedAtMs - b.mintedAtMs);
+
+  for (const entry of live.slice(0, Math.max(0, live.length - keep))) {
+    removeQuietly(entry.path);
+  }
+}
+
+/** Mints a token for `binding`. Tokens already outstanding on the stack stay valid. */
 export function mintConfirmToken(
   dir: string,
   binding: ConfirmBinding,
   nowMs: number,
   ttlMs: number
 ): string {
+  const confirmDir = join(dir, CONFIRM_DIR);
+
+  mkdirSync(confirmDir, { recursive: true, mode: 0o700 });
+  prune(confirmDir, nowMs, MAX_OUTSTANDING - 1);
+
   const token = randomBytes(18).toString('base64url');
 
   const stored: StoredToken = {
-    tokenHash: sha256Hex(token),
     bind: bindingDigest(binding),
     mintedAtMs: nowMs,
     expiresAtMs: nowMs + ttlMs,
   };
 
-  writeFileAtomic(join(dir, CONFIRM_FILE), `${JSON.stringify(stored)}\n`);
+  writeFileAtomic(tokenPath(dir, token), `${JSON.stringify(stored)}\n`);
 
   return token;
 }
 
-/** The outstanding token, presented and so spent. What it was minted for is still to check. */
+/** True while `token` is outstanding: minted, not yet presented, not pruned. */
+export function isConfirmTokenOutstanding(dir: string, token: string): boolean {
+  return existsSync(tokenPath(dir, token));
+}
+
+/** A token that was outstanding, presented and so spent. What it was minted for is still to check. */
 export interface PresentedToken {
   readonly bind: string;
   readonly mintedAtMs: number;
@@ -67,9 +131,8 @@ export interface PresentedToken {
 }
 
 /**
- * Spends the outstanding token and returns it when `token` was it and unexpired; null
- * otherwise. The successful unlink is the spend: presenting any token burns the outstanding
- * one whatever happens next, and of two racing callers only one can win the unlink.
+ * Spends `token` and returns it when it was outstanding and unexpired; null otherwise. The
+ * successful unlink is the spend: a presented token is gone whatever happens next.
  *
  * Presenting is apart from proving so that a token can be spent before the plan it has to
  * match exists: see `confirmProof`.
@@ -79,25 +142,17 @@ export function presentConfirmToken(
   token: string,
   nowMs: number
 ): PresentedToken | null {
-  const file = join(dir, CONFIRM_FILE);
+  const path = tokenPath(dir, token);
+  const stored = readStored(path);
 
-  if (!existsSync(file)) {
+  if (!stored) {
     return null;
   }
-
-  let stored: StoredToken;
 
   try {
-    stored = JSON.parse(readFileSync(file, 'utf8')) as StoredToken;
-    unlinkSync(file);
+    unlinkSync(path);
   } catch {
-    return null;
-  }
-
-  const presented = Buffer.from(sha256Hex(token), 'hex');
-  const expected = Buffer.from(String(stored.tokenHash), 'hex');
-
-  if (presented.length !== expected.length || !timingSafeEqual(presented, expected)) {
+    // Another caller presented it first.
     return null;
   }
 
@@ -105,7 +160,7 @@ export function presentConfirmToken(
     return null;
   }
 
-  return { bind: stored.bind, mintedAtMs: stored.mintedAtMs ?? nowMs, presentedAtMs: nowMs };
+  return { bind: stored.bind, mintedAtMs: stored.mintedAtMs, presentedAtMs: nowMs };
 }
 
 /** The proof a presented token gives for `binding`, or null when it was minted for another. */
@@ -120,7 +175,7 @@ export function confirmProof(
   return { mintedAtMs: presented.mintedAtMs, consumedAtMs: presented.presentedAtMs };
 }
 
-/** Spends the outstanding token and returns a proof when it was `token`, for exactly `binding`. */
+/** Spends `token` and returns a proof when it was outstanding for exactly `binding`. */
 export function consumeConfirmToken(
   dir: string,
   token: string,

@@ -212,6 +212,20 @@ export function createAuthority(opts: AuthorityOptions = {}): Authority {
 
   const flightKey = (stack: string, seq: number): string => `${stateDir}\0${stack}\0${seq}`;
 
+  // This process's own start time, read once: an intent with our pid and another start time
+  // was written by an earlier process the kernel gave the same pid.
+  let ownStart: string | null | undefined;
+
+  const isThisProcess = (pid: number, recordedStart: string | null): boolean => {
+    if (pid !== process.pid) {
+      return false;
+    }
+
+    ownStart = ownStart === undefined ? processStart(process.pid) : ownStart;
+
+    return recordedStart === null || ownStart === null || recordedStart === ownStart;
+  };
+
   /** True while `pid` is the same process that was recorded, not a later reuse of the pid. */
   const isAlive = (pid: number, recordedStart: string | null): boolean => {
     const liveStart = processStart(pid);
@@ -268,11 +282,11 @@ export function createAuthority(opts: AuthorityOptions = {}): Authority {
 
     const { pid, processStart: recordedStart, seq } = head.intent;
 
-    if (pid === process.pid) {
+    if (isThisProcess(pid, recordedStart)) {
       return inFlight.has(flightKey(stack, seq)) ? 'in_progress' : 'in_doubt';
     }
 
-    if (isAlive(pid, recordedStart)) {
+    if (pid !== process.pid && isAlive(pid, recordedStart)) {
       return 'in_progress';
     }
 

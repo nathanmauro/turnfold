@@ -214,6 +214,20 @@ const MUTANTS = [
     '        if (leaked && false) {',
     TERRAFORM,
   ],
+  [
+    'authority: our pid is taken for this process whatever its start time',
+    'packages/node/src/authority/execute.ts',
+    '    if (isThisProcess(pid, recordedStart)) {',
+    '    if (pid === process.pid) {',
+    AUTHORITY,
+  ],
+  [
+    'confirm: a presented token is not spent',
+    'packages/node/src/infra/confirm.ts',
+    '  try {\n    unlinkSync(path);\n  } catch {\n    // Another caller presented it first.',
+    '  try {\n    void path;\n  } catch {\n    // Another caller presented it first.',
+    AUTHORITY,
+  ],
 ];
 
 /**
