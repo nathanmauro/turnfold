@@ -67,7 +67,10 @@ export interface CommandsParams {
   readonly allBranches?: boolean;
 }
 
-/** A command and its one-based place among the commands of its branch. */
+/**
+ * A command and its one-based place among the commands of the session that ran it, every
+ * branch included. The place never moves, so with `command.sessionUri` it names the command.
+ */
 export interface CommandRow {
   readonly index: number;
   readonly command: CommandView;
@@ -81,7 +84,7 @@ export interface CommandsBody {
 
 export interface CommandParams {
   readonly session: string;
-  /** One-based index among the active commands, a command id, or a unique id prefix. */
+  /** A one-based index, `=` and an exact id, an id, or a unique id prefix. */
   readonly command: string;
 }
 
@@ -151,35 +154,90 @@ function commentaryTextFor(loaded: LoadedClaudeSession, cmd: CommandFact): strin
   return undefined;
 }
 
-function matchCommand(commands: readonly CommandFact[], indexOrId: string): ResolvedCommand | null {
-  if (/^\d+$/.test(indexOrId)) {
-    const oneBased = Number.parseInt(indexOrId, 10);
+/**
+ * The session a selector named, as loaded: the transcript's own session or one of its
+ * subagents. An index counts in `own`; an id is looked for there first, then in `nested`.
+ */
+export interface SessionScope {
+  readonly loaded: LoadedClaudeSession;
+  readonly session: SessionFact;
+  readonly diagnostics: FoldDiagnostics;
+  /** The session's own commands, every branch, in the order they were issued. */
+  readonly own: readonly ResolvedCommand[];
+  /** Its subagents' commands, each with its place in the subagent that ran it. */
+  readonly nested: readonly ResolvedCommand[];
+}
 
-    if (oneBased >= 1 && oneBased <= commands.length) {
-      return { index: oneBased, command: commands[oneBased - 1] };
+function indexed(commands: readonly CommandFact[]): ResolvedCommand[] {
+  return commands.map((command, at) => ({ index: at + 1, command }));
+}
+
+const SUBAGENT_PART = '/sub/';
+
+function scopeOf(loaded: LoadedClaudeSession, selector: string): SessionScope | null {
+  const names = selector.startsWith('agent://') && selector.includes(SUBAGENT_PART);
+
+  if (names) {
+    const subagent = loaded.subagents.find((sub) => sub.session.uri === selector);
+
+    return subagent
+      ? {
+          loaded,
+          session: subagent.session,
+          diagnostics: subagent.diagnostics,
+          own: indexed(subagent.commands),
+          nested: [],
+        }
+      : null;
+  }
+
+  const ownUri = loaded.session.uri;
+
+  return {
+    loaded,
+    session: loaded.session,
+    diagnostics: loaded.diagnostics,
+    own: indexed(loaded.commands.filter((command) => command.ref.session === ownUri)),
+    nested: loaded.subagents.flatMap((sub) => indexed(sub.commands)),
+  };
+}
+
+function matchCommand(scope: SessionScope, selector: string): ResolvedCommand | null {
+  // All digits is an index and nothing else, so a numeric id can never be taken for one.
+  if (/^[0-9]+$/.test(selector)) {
+    const oneBased = Number.parseInt(selector, 10);
+
+    return scope.own[oneBased - 1] ?? null;
+  }
+
+  const exact = selector.startsWith('=');
+  const id = exact ? selector.slice(1) : selector;
+  const pools = [scope.own, scope.nested];
+
+  for (const pool of pools) {
+    const found = pool.find((entry) => entry.command.ref.itemId === id);
+
+    if (found) {
+      return found;
     }
+  }
 
+  if (exact) {
     return null;
   }
 
-  const exactIdx = commands.findIndex((c) => c.ref.itemId === indexOrId);
+  for (const pool of pools) {
+    const matches = pool.filter((entry) => entry.command.ref.itemId.startsWith(id));
 
-  if (exactIdx >= 0) {
-    return { index: exactIdx + 1, command: commands[exactIdx] };
+    if (matches.length > 0) {
+      return matches.length === 1 ? matches[0] : null;
+    }
   }
 
-  const prefixMatches = commands
-    .map((command, idx) => ({ index: idx + 1, command }))
-    .filter((entry) => entry.command.ref.itemId.startsWith(indexOrId));
-
-  return prefixMatches.length === 1 ? prefixMatches[0] : null;
+  return null;
 }
 
-function loadOrThrow(
-  ctx: QueryContext,
-  session: string,
-  includeSubagents: boolean
-): LoadedClaudeSession {
+function loadOrThrow(ctx: QueryContext, session: string, includeSubagents: boolean): SessionScope {
   // Resolved first so a missing session is `not_found`, not whatever the fold would throw.
   const path = ctx.idsOnly
     ? ctx.adapter.resolveSessionId(session, ctx.roots)
@@ -189,16 +247,27 @@ function loadOrThrow(
     throw new QueryError('not_found', `Session not found: ${session}`);
   }
 
-  return ctx.adapter.loadSession(path, { includeSubagents, roots: ctx.roots });
+  // A subagent is found in what its session loads, so naming one always loads them.
+  const names = session.includes(SUBAGENT_PART);
+  const loaded = ctx.adapter.loadSession(path, {
+    includeSubagents: includeSubagents || names,
+    roots: ctx.roots,
+  });
+
+  const scope = scopeOf(loaded, session);
+
+  if (!scope) {
+    throw new QueryError('not_found', `Session not found: ${session}`);
+  }
+
+  return scope;
 }
 
-/** Active commands first, so index 3 means the third command a reader of the session sees. */
-export function resolveCommand(loaded: LoadedClaudeSession, indexOrId: string): ResolvedCommand {
-  const activeOnly = loaded.commands.filter((c) => c.liveness === 'active');
-  const resolved = matchCommand(activeOnly, indexOrId) ?? matchCommand(loaded.commands, indexOrId);
+export function resolveCommand(scope: SessionScope, selector: string): ResolvedCommand {
+  const resolved = matchCommand(scope, selector);
 
   if (!resolved) {
-    throw new QueryError('not_found', `Command not found: ${indexOrId}`);
+    throw new QueryError('not_found', `Command not found: ${selector}`);
   }
 
   return resolved;
@@ -208,9 +277,9 @@ export function loadCommand(
   ctx: QueryContext,
   params: CommandParams
 ): { loaded: LoadedClaudeSession; resolved: ResolvedCommand } {
-  const loaded = loadOrThrow(ctx, params.session, true);
+  const scope = loadOrThrow(ctx, params.session, true);
 
-  return { loaded, resolved: resolveCommand(loaded, params.command) };
+  return { loaded: scope.loaded, resolved: resolveCommand(scope, params.command) };
 }
 
 export function querySessions(ctx: QueryContext, params: SessionsParams = {}): SessionsBody {
@@ -224,17 +293,18 @@ export function querySessions(ctx: QueryContext, params: SessionsParams = {}): S
 }
 
 export function queryCommands(ctx: QueryContext, params: CommandsParams): CommandsBody {
-  const loaded = loadOrThrow(ctx, params.session, params.subagents === true);
+  const scope = loadOrThrow(ctx, params.session, params.subagents === true);
+  const { loaded } = scope;
   const commands: CommandRow[] = [];
-  let index = 0;
 
-  for (const fact of loaded.commands) {
+  // The session's own commands, then each subagent's. An index is a command's place in the
+  // session that ran it and is fixed before any filter, so no filter can move it.
+  const listed = params.subagents ? [...scope.own, ...scope.nested] : scope.own;
+
+  for (const { index, command: fact } of listed) {
     if (!params.allBranches && fact.liveness !== 'active') {
       continue;
     }
-
-    // The index counts every command on the branch, so it stays stable under `failed`.
-    index += 1;
 
     const view = describeCommand(fact, commentaryTextFor(loaded, fact));
     const failed =
@@ -250,9 +320,9 @@ export function queryCommands(ctx: QueryContext, params: CommandsParams): Comman
   }
 
   return {
-    session: loaded.session,
+    session: scope.session,
     commands: params.limit ? commands.slice(-params.limit) : commands,
-    diagnostics: loaded.diagnostics,
+    diagnostics: scope.diagnostics,
   };
 }
 

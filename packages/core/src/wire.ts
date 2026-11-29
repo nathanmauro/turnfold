@@ -120,8 +120,9 @@ export interface WireHello {
   readonly server: string;
   readonly version: string;
   readonly contract: WireContract;
-  readonly pid: number;
-  /** Start time of the server process: with `pid`, names it across pid reuse. */
+  /** null when the server is not a process its client could look up or signal. */
+  readonly pid: number | null;
+  /** Opaque. With `pid`, names the server process across pid reuse. */
   readonly pidStart: string | null;
   readonly methods: readonly WireMethod[];
   /** The mutating ops this server was spawned to carry. Empty means read-only. */
@@ -181,4 +182,30 @@ export interface InfraStatusResult {
   readonly status: InfraStackStatus;
   /** What the surface that answered offers to do about the stack as it stands. */
   readonly actions?: readonly ActionDescriptor[];
+}
+
+// A backslash escape in JSON text. The group is set when it spells a surrogate code unit.
+const JSON_ESCAPE = /\\(?:u(d[89a-f][0-9a-f]{2})|.)/g;
+
+/**
+ * JSON for the wire or a `--json` document: every string in it is well-formed Unicode.
+ *
+ * A transcript can hold half of a surrogate pair (a tool cut its output by code unit), and
+ * `JSON.stringify` passes one on as a `\udXXX` escape. A strict decoder refuses the whole
+ * line for it and a lenient one rewrites it, so the text a client sees is no longer the text
+ * a `...Units` count measured. The lone half becomes U+FFFD here, one unit for one unit.
+ *
+ * `JSON.stringify` writes a paired surrogate as the character itself, so every surrogate
+ * escape in its output is a lone one, in a value or in a key.
+ */
+export function encodeWireJson(value: unknown, indent?: number): string {
+  const text = JSON.stringify(value, null, indent);
+
+  if (!text.includes('\\ud')) {
+    return text;
+  }
+
+  return text.replace(JSON_ESCAPE, (escape: string, surrogate: string | undefined) =>
+    surrogate === undefined ? escape : '\\ufffd'
+  );
 }

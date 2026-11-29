@@ -289,11 +289,7 @@ test('real Terraform: plan, hash-bound apply, drift, fail-closed refusal and rev
     assert.deepEqual(asked.data.irreversible, ['local_file.b']);
 
     const reverted = await authority.execute(
-      makeRef(
-        { op: 'infra_revert', targetRevision: 2, inversePlanHash: asked.data.planHash },
-        3,
-        asked.confirmToken
-      )
+      makeRef({ op: 'infra_revert', targetRevision: 2 }, 3, asked.confirmToken)
     );
 
     assert.equal(reverted.outcome, 'done', JSON.stringify(reverted));

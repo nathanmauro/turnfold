@@ -127,11 +127,9 @@ test('an addition passes the gate', () => {
       },
     ],
     [
-      'a new rule and a reworded description',
-      (defs, schema) => {
+      'a new rule',
+      (_defs, schema) => {
         schema['x-agentic'].rules.push('A new promise.');
-        defs.Hello.description = 'Said better.';
-        defs.Hello.properties.pid.description = 'Said better.';
       },
     ],
     [
@@ -161,10 +159,14 @@ test('an addition passes the gate', () => {
       },
     ],
     [
-      'the same file with its keys in another order',
+      'keys in another order, in a node, a table row and an inline union member',
       (defs, schema) => {
-        schema['x-agentic'].revision -= 1;
-        defs.Hello = Object.fromEntries(Object.entries(defs.Hello).reverse());
+        const reversed = (node) => Object.fromEntries(Object.entries(node).reverse());
+
+        defs.Hello = reversed(defs.Hello);
+        defs.WireId.oneOf = defs.WireId.oneOf.map(reversed);
+        schema['x-agentic'].methods.hello = reversed(schema['x-agentic'].methods.hello);
+        schema['x-agentic'].ops.infra_apply = reversed(schema['x-agentic'].ops.infra_apply);
       },
     ],
   ];
@@ -240,9 +242,9 @@ test('a break does not pass the gate, whichever kind it is', () => {
     [
       'a type changed',
       (defs) => {
-        defs.Hello.properties.pid.type = 'string';
+        defs.WireLimits.properties.maxInFlight.type = 'string';
       },
-      /Hello\/properties\/pid\/type is frozen: it was "integer"/,
+      /WireLimits\/properties\/maxInFlight\/type is frozen: it was "integer"/,
     ],
     [
       'a property that may now be null',
@@ -427,6 +429,50 @@ test('a break does not pass the gate, whichever kind it is', () => {
         defs.Hello.description = 'Said better.';
       },
       /\/x-agentic\/revision the schema differs from revision 1 and still carries its number/,
+    ],
+    [
+      'the old revision number with its keys in another order: the digest moved all the same',
+      (defs, schema) => {
+        schema['x-agentic'].revision -= 1;
+        defs.Hello = Object.fromEntries(Object.entries(defs.Hello).reverse());
+      },
+      /\/x-agentic\/revision the schema differs from revision 1 and still carries its number/,
+    ],
+    [
+      'a description that says something else: it is where order and counting are promised',
+      (defs) => {
+        defs.CommandsResult.description = 'A session and its commands, newest first.';
+      },
+      /CommandsResult\/description is frozen/,
+    ],
+    [
+      'a description reworded on a property',
+      (defs) => {
+        defs.InfraStackStatus.properties.revisions.description = 'Newest first.';
+      },
+      /InfraStackStatus\/properties\/revisions\/description is frozen: it was "Oldest first\."/,
+    ],
+    [
+      'a description added where there was none',
+      (defs) => {
+        defs.Hello.properties.server.description = 'Now it means something.';
+      },
+      /Hello\/properties\/server\/description is frozen: it was absent/,
+    ],
+    [
+      'an unpromised shape that is no longer the JSON type a reader checks it for',
+      (defs) => {
+        defs.Diagnostics.type = 'array';
+        delete defs.Diagnostics.additionalProperties;
+      },
+      /Diagnostics\/type is frozen: it was "object"/,
+    ],
+    [
+      'an unpromised shape that became a union',
+      (defs) => {
+        defs.OpSend.oneOf = [{ type: 'string' }, { type: 'integer' }];
+      },
+      /OpSend\/oneOf is frozen: a union stays a union/,
     ],
     [
       'a revision that is not a number',

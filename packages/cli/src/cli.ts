@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { pathToFileURL } from 'node:url';
-import { SCHEMA_VERSION, sanitizeDisplayText } from '@agentic-sdk/core';
+import { SCHEMA_VERSION, encodeWireJson, sanitizeDisplayText } from '@agentic-sdk/core';
 import { ClaudeTranscriptAdapter, type ClipboardRunner, copyToClipboard } from '@agentic-sdk/node';
 import { INFRA_USAGE, runInfraCli } from './infra.js';
 import { SCHEMA_USAGE, runSchemaCli } from './schema.js';
@@ -117,7 +117,7 @@ function formatDateShort(ms: number | null): string {
 }
 
 function emitJson(io: CliIo, body: object): void {
-  io.stdout(`${JSON.stringify({ schema: SCHEMA_VERSION, ...body }, null, 2)}\n`);
+  io.stdout(`${encodeWireJson({ schema: SCHEMA_VERSION, ...body }, 2)}\n`);
 }
 
 function printUsage(io: CliIo): void {

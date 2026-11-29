@@ -213,11 +213,12 @@ export type TurnItemFact =
   | SubagentFact
   | CompactionFact;
 
+/** A count is null when the harness does not report it, which is not zero. */
 export interface TokenUsage {
-  readonly inputTokens: number;
-  readonly outputTokens: number;
-  readonly cacheReadTokens: number;
-  readonly cacheWriteTokens: number;
+  readonly inputTokens: number | null;
+  readonly outputTokens: number | null;
+  readonly cacheReadTokens: number | null;
+  readonly cacheWriteTokens: number | null;
   readonly reasoningTokens?: number;
   readonly costUsd?: number;
   readonly model?: string;
@@ -266,7 +267,8 @@ export interface SessionFact {
   readonly lineage: Lineage;
   readonly startedAtMs: number | null;
   readonly lastActivityAtMs: number | null;
-  readonly usage: TokenUsage;
+  /** Absent when the harness reports no usage at all. */
+  readonly usage?: TokenUsage;
   readonly turnCount: number;
   readonly activeTurnCount: number;
 }
@@ -394,7 +396,15 @@ export interface FoldDiagnostics {
   ignoredByType: Record<string, number>;
 }
 
-export function createEmptyUsage(): TokenUsage {
+/** Usage from a harness that reports all four counts, so they can be summed. */
+export interface CountedTokenUsage extends TokenUsage {
+  readonly inputTokens: number;
+  readonly outputTokens: number;
+  readonly cacheReadTokens: number;
+  readonly cacheWriteTokens: number;
+}
+
+export function createEmptyUsage(): CountedTokenUsage {
   return {
     inputTokens: 0,
     outputTokens: 0,

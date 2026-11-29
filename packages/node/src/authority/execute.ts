@@ -161,11 +161,13 @@ export function processStartTime(pid: number): string | null {
   }
 }
 
+/** A refusal. One that shows a plan also names it, so the name survives if the plan is cut. */
 function refuse(reason: Refusal['reason'], detail?: string, data?: ExecuteData): Refusal {
   return {
     outcome: 'refused',
     reason,
     ...(detail === undefined ? {} : { detail }),
+    ...(data?.kind === 'infra_plan' ? { planHash: data.planHash } : {}),
     ...(data === undefined ? {} : { data }),
   };
 }
@@ -394,17 +396,51 @@ export function createAuthority(opts: AuthorityOptions = {}): Authority {
   const cancelled = (): Refusal =>
     refuse('cancelled', 'the request was cancelled before anything was claimed');
 
-  const runPlan = async (ctx: StackContext, cancel: AbortSignal): Promise<ExecuteResult> => {
+  /**
+   * A plan of the working spec, or of the spec an earlier revision holds: the plan a revert
+   * to it would show, for a caller that wants to read it again before confirming. Either
+   * way nothing is left changed. The earlier spec is in the working tree only while the
+   * provider plans it, inside the stack's lane.
+   */
+  const runPlan = async (
+    ctx: StackContext,
+    cancel: AbortSignal,
+    targetRevision?: number
+  ): Promise<ExecuteResult> => {
     const head = ctx.ledger.head();
-    const fresh = await freshPlan(ctx, head?.intent.seq ?? 0, cancel);
+    const stateVersion = head?.intent.seq ?? 0;
 
-    if (isRefusal(fresh)) {
-      return fresh;
+    if (targetRevision === undefined) {
+      return planOnce();
     }
 
-    await ctx.provider.discard(fresh.plan.handle);
+    if (headStatus(ctx.record.stack, head) === 'in_progress') {
+      return refuse('owned_elsewhere', `sequence ${head?.intent.seq} is being applied`);
+    }
 
-    return { outcome: 'done', data: fresh.artifact };
+    const restored = await restoreRevision(ctx, targetRevision);
+
+    if (isRefusal(restored)) {
+      return restored;
+    }
+
+    try {
+      return await planOnce();
+    } finally {
+      restored.undo();
+    }
+
+    async function planOnce(): Promise<ExecuteResult> {
+      const fresh = await freshPlan(ctx, stateVersion, cancel);
+
+      if (isRefusal(fresh)) {
+        return fresh;
+      }
+
+      await ctx.provider.discard(fresh.plan.handle);
+
+      return { outcome: 'done', data: fresh.artifact };
+    }
   };
 
   const runDrift = async (ctx: StackContext, cancel: AbortSignal): Promise<ExecuteResult> => {
@@ -490,7 +526,8 @@ export function createAuthority(opts: AuthorityOptions = {}): Authority {
   ): Promise<ExecuteResult> => {
     const { ledger, provider, record } = ctx;
     const kind = op.op === 'infra_apply' ? 'apply' : 'revert';
-    const expectedHash = op.op === 'infra_apply' ? op.planHash : op.inversePlanHash;
+    // An apply names its plan. A revert does not: its token is what binds it to one.
+    const expectedHash = op.op === 'infra_apply' ? op.planHash : undefined;
     const targetRevision = op.op === 'infra_revert' ? op.targetRevision : undefined;
 
     // G2: one writer at a time. A writer that died mid-apply left an unknown outcome behind;
@@ -604,7 +641,13 @@ export function createAuthority(opts: AuthorityOptions = {}): Authority {
           confirmTtlMs
         );
 
-        return { outcome: 'refused', reason: 'needs_confirmation', confirmToken, data: artifact };
+        return {
+          outcome: 'refused',
+          reason: 'needs_confirmation',
+          confirmToken,
+          planHash: artifact.planHash,
+          data: artifact,
+        };
       }
 
       // The last moment a cancel counts. A caller that went away while the plan ran gets no
@@ -726,12 +769,16 @@ export function createAuthority(opts: AuthorityOptions = {}): Authority {
       return refuse('unsupported', 'infra_apply needs a planHash');
     }
 
-    if (op.op === 'infra_revert') {
-      const hashOk = op.inversePlanHash === undefined || typeof op.inversePlanHash === 'string';
+    if (op.op === 'infra_revert' && !Number.isSafeInteger(op.targetRevision)) {
+      return refuse('unsupported', 'infra_revert needs an integer targetRevision');
+    }
 
-      if (!Number.isSafeInteger(op.targetRevision) || !hashOk) {
-        return refuse('unsupported', 'infra_revert needs an integer targetRevision');
-      }
+    if (
+      op.op === 'infra_plan' &&
+      op.targetRevision !== undefined &&
+      !Number.isSafeInteger(op.targetRevision)
+    ) {
+      return refuse('unsupported', 'infra_plan takes an integer targetRevision');
     }
 
     return null;
@@ -774,7 +821,7 @@ export function createAuthority(opts: AuthorityOptions = {}): Authority {
 
     if (safety.readOnly) {
       return onStack(stack, false, () =>
-        op.op === 'infra_drift' ? runDrift(ctx, cancel) : runPlan(ctx, cancel)
+        op.op === 'infra_plan' ? runPlan(ctx, cancel, op.targetRevision) : runDrift(ctx, cancel)
       );
     }
 

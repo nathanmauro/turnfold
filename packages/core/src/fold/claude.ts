@@ -16,7 +16,7 @@ import {
   type SessionTitle,
   type SessionUri,
   type SubagentFact,
-  type TokenUsage,
+  type CountedTokenUsage,
   type ToolCallFact,
   type ToolKind,
   type TurnEdge,
@@ -144,7 +144,7 @@ export interface ClaudeFoldState {
   /** Open tool_use_id -> itemId awaiting tool_result. */
   openCalls: Map<string, string>;
   /** Deduplicated per-message token usage using max per field. */
-  openUsage: Map<string, TokenUsage>;
+  openUsage: Map<string, CountedTokenUsage>;
   /** Internal byte/spillover locators for @agentic-sdk/node BlobStore (never serialized on wire). */
   blobLocators: Map<string, ClaudeBlobLocator>;
   diag: FoldDiagnostics;
@@ -184,7 +184,7 @@ function computeTitle(state: ClaudeFoldState): SessionTitle {
   return { text: state.sessionId ?? 'Untitled session', source: 'fallback' };
 }
 
-function sumUsage(usages: Iterable<TokenUsage>, costUsd?: number): TokenUsage {
+function sumUsage(usages: Iterable<CountedTokenUsage>, costUsd?: number): CountedTokenUsage {
   let inputTokens = 0;
   let outputTokens = 0;
   let cacheReadTokens = 0;
@@ -220,12 +220,12 @@ function sumUsage(usages: Iterable<TokenUsage>, costUsd?: number): TokenUsage {
   };
 }
 
-function turnUsageOf(state: ClaudeFoldState, turn: TurnRecord): TokenUsage | undefined {
+function turnUsageOf(state: ClaudeFoldState, turn: TurnRecord): CountedTokenUsage | undefined {
   if (turn.messageIds.length === 0) {
     return undefined;
   }
 
-  const list: TokenUsage[] = [];
+  const list: CountedTokenUsage[] = [];
 
   for (const mid of turn.messageIds) {
     const u = state.openUsage.get(mid);
@@ -612,7 +612,7 @@ function updateUsageMax(
   const nextReasoning =
     typeof rawUsage.reasoning_tokens === 'number' ? rawUsage.reasoning_tokens : undefined;
 
-  const merged: TokenUsage = {
+  const merged: CountedTokenUsage = {
     inputTokens: Math.max(prev.inputTokens, nextInput),
     outputTokens: Math.max(prev.outputTokens, nextOutput),
     cacheReadTokens: Math.max(prev.cacheReadTokens, nextCacheRead),
@@ -1906,7 +1906,7 @@ export const claudeFold: Fold<ClaudeFoldState> = {
       headTurn: number;
       items: Array<[string, TurnItemFact]>;
       openCalls: Array<[string, string]>;
-      openUsage: Array<[string, TokenUsage]>;
+      openUsage: Array<[string, CountedTokenUsage]>;
       blobLocators: Array<[string, ClaudeBlobLocator]>;
       diag: FoldDiagnostics;
     };

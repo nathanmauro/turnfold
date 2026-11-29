@@ -11,7 +11,10 @@
  */
 export type SchemaVersion = 'agentic/1';
 
-/** A request id, chosen by the client and echoed back with its JSON type. */
+/**
+ * A request id, chosen by the client and echoed back with its JSON type. A server writes an integer
+ * id in digits only.
+ */
 export type WireId = string | number;
 
 /**
@@ -21,10 +24,11 @@ export type WireId = string | number;
 export type WireIdOrNull = string | number | null;
 
 /**
- * Names one agent session, optionally a subagent of it and an item or turn in it:
- * agent://<harness>/<nativeId>[/sub/<agentId>][#item=<id>|#turn=<id>]. The id segment is the
- * server's own encoding of the harness's id: compare a uri or send it back, never build one from a
- * nativeId.
+ * Names one agent session, optionally a subagent of it (and a subagent of that, four deep at most)
+ * and one thing in it: agent://<harness>/<nativeId>[/sub/<agentId>]...[#<kind>=<id>]. item and turn
+ * are kinds of thing; a reader that does not know a kind still knows the session. The id segment is
+ * the server's own encoding of the harness's id: compare a uri or send it back, never build one
+ * from a nativeId.
  */
 export type SessionUri = string & { readonly __brand: 'SessionUri' };
 
@@ -47,22 +51,27 @@ export type StackUri = string & { readonly __brand: 'StackUri' };
 export type PlanHash = string & { readonly __brand: 'PlanHash' };
 
 /**
- * Issued by the authority with a needs_confirmation refusal. Single use, and bound to exactly the
- * plan that was shown.
+ * Issued by the authority with a refusal that asks for confirmation. Single use: presenting it
+ * spends it, whatever happens next. Bound to exactly the plan that was shown.
  */
 export type ConfirmToken = string & { readonly __brand: 'ConfirmToken' };
 
 /**
- * Names one session: a SessionUri without a subagent or a fragment, a session id, or a prefix of an
- * id. Tried in that order. A uri or a full id matches exactly; a prefix must match a single
- * session, and one that matches several is not_found. Never a path.
+ * Names one session: a SessionUri without a fragment, a session id, or a prefix of an id. Tried in
+ * that order. A uri or a full id matches exactly; a prefix must match a single session, and one
+ * that matches several is not_found. A subagent's session is named by its uri and by nothing else.
+ * Never a path.
  */
 export type SessionSelector = string;
 
 /**
- * A one-based index among the session's commands, a command id, or a prefix of an id. Tried in that
- * order. Text that is all digits is an index and nothing else; a full id matches exactly; a prefix
- * must match a single command, and one that matches several is not_found.
+ * Names one command of the session the request names. Text that is all digits is a one-based index
+ * and nothing else: the command's place among the commands of that session itself, every branch
+ * included and its subagents' left out, in the order they were issued, so an index never moves.
+ * Text that starts with = is the id after it, exactly; that is how to name an id the server handed
+ * out. Any other text is an id, or else a prefix of an id that must match a single command, and one
+ * that matches several is not_found. An id is looked for among the session's own commands first,
+ * then among its subagents'.
  */
 export type CommandSelector = string;
 
@@ -75,8 +84,8 @@ export type ItemRef = {
 
 /**
  * Stands for content the server holds, such as a command's full output. It never carries a path or
- * an offset. It is read with output: itemId is the command and part is the stream. A part that
- * output has no stream for cannot be read in this revision.
+ * an offset. It is read with output: session is sessionUri, command is = followed by itemId, and
+ * stream is part. A part that output has no stream for cannot be read with it.
  */
 export type BlobHandle = {
   readonly sessionUri: SessionUri;
@@ -127,12 +136,15 @@ export type LineageContinuation = {
 /** Where a session came from. */
 export type Lineage = LineageRoot | LineageSubagent | LineageFork | LineageContinuation;
 
-/** Tokens a session or turn used, summed without counting a message twice. */
+/**
+ * Tokens a session or turn used, summed without counting a message twice. A count is null when the
+ * harness does not report it, which is not zero.
+ */
 export type TokenUsage = {
-  readonly inputTokens: number;
-  readonly outputTokens: number;
-  readonly cacheReadTokens: number;
-  readonly cacheWriteTokens: number;
+  readonly inputTokens: number | null;
+  readonly outputTokens: number | null;
+  readonly cacheReadTokens: number | null;
+  readonly cacheWriteTokens: number | null;
   readonly reasoningTokens?: number;
   readonly costUsd?: number;
   readonly model?: string;
@@ -165,7 +177,8 @@ export type SessionFact = {
   readonly lineage: Lineage;
   readonly startedAtMs: number | null;
   readonly lastActivityAtMs: number | null;
-  readonly usage: TokenUsage;
+  /** Absent when the harness reports no usage at all. */
+  readonly usage?: TokenUsage;
   readonly turnCount: number;
   /** Turns on the branch a reader sees. */
   readonly activeTurnCount: number;
@@ -275,7 +288,8 @@ export type CommandView = {
   readonly turnId: string;
   readonly sessionUri: SessionUri;
   readonly liveness: Liveness;
-  readonly atMs: number;
+  /** When the command was issued. null when the harness does not say. */
+  readonly atMs: number | null;
   readonly durationMs: number | null;
   /** The command as it ran. This, never label, is what a copy action copies. */
   readonly command: string;
@@ -293,6 +307,10 @@ export type CommandView = {
   readonly risk: CommandRisk;
   readonly riskReasons: readonly RiskReason[];
   readonly state: CommandPhase;
+  /**
+   * state as one word, for a badge: the phase, except that a settled command shows its outcome, or
+   * background when it ran in the background.
+   */
   readonly stateLabel:
     | 'awaiting_approval'
     | 'running'
@@ -307,11 +325,12 @@ export type CommandView = {
   readonly output: OutputFact;
 };
 
-/** A command and its place in the session. */
+/** A command and its place in the session that ran it. */
 export type CommandRow = {
   /**
-   * One-based, counted over every command on the branch, so it does not move when the list is
-   * filtered.
+   * One-based place of the command among the commands of the session that ran it
+   * (command.sessionUri), every branch included, in the order they were issued. It does not move
+   * when the list is filtered or the session grows. With that session it is a CommandSelector.
    */
   readonly index: number;
   readonly command: CommandView;
@@ -428,6 +447,11 @@ export type OpDiff = {
 /** Plan a stack's spec against its live state. Changes nothing. */
 export type OpInfraPlan = {
   readonly op: 'infra_plan';
+  /**
+   * Plan the spec of this ledger sequence in place of the working spec: the plan a revert to it
+   * would show. The working spec is left as it was.
+   */
+  readonly targetRevision?: number;
 };
 
 /** Apply exactly the plan that was reviewed. */
@@ -437,20 +461,18 @@ export type OpInfraApply = {
 };
 
 /**
- * Converge a stack to the spec of an earlier revision. Two steps, like an apply: the first plans
- * that spec and is refused needs_confirmation with the plan and a token, leaving the working spec
- * as it was; the second carries the plan's hash and the token, puts that spec in the working tree
- * and applies it.
+ * Converge a stack to the spec of an earlier revision. Sent without a confirmToken it plans that
+ * spec and is refused needs_confirmation with the plan and a token, leaving the working spec as it
+ * was. The same ref with the token puts that spec in the working tree and applies the plan that was
+ * shown; if the plan has changed since, the new one is shown and nothing runs.
  */
 export type OpInfraRevert = {
   readonly op: 'infra_revert';
   /**
-   * The ledger sequence whose spec to converge to. 0 names the state before the first apply, which
-   * this revision of the contract refuses.
+   * The ledger sequence whose spec to converge to. 0 names the state before the first apply; a
+   * server that cannot go back that far refuses it as unsupported.
    */
   readonly targetRevision: number;
-  /** Hash of the plan the first step returned. Absent on the first step. */
-  readonly inversePlanHash?: PlanHash;
 };
 
 /** Report whether a stack's live state still matches its spec. Changes nothing. */
@@ -521,8 +543,8 @@ export type ActionSubject = SubjectItem | SubjectSession | SubjectStack;
 
 /**
  * Everything needed to ask the authority to run one op. One that a server issued goes back
- * verbatim, with only confirmToken added. A client may write one itself from target and op. The
- * authority trusts none of it beyond what it names.
+ * verbatim, with only confirmToken added. A client may write one itself from target and op, with no
+ * seal. The authority trusts none of it beyond what it names.
  */
 export type ActionRef = {
   /**
@@ -535,12 +557,18 @@ export type ActionRef = {
   readonly op: Op;
   /**
    * The version of the target's state the caller saw: for a stack, the stateVersion of the plan or
-   * status it read. A mutating op without it, or with an old one, is refused stale_state. A read
-   * ignores it.
+   * status it read. A mutating op on a stack without it, or with an old one, is refused
+   * stale_state. A read ignores it.
    */
   readonly stateVersion?: number;
   /** A display tag for telling two buttons apart. The authority never compares it. */
   readonly argsHash?: string;
+  /**
+   * Set by the server that issued the ref; a client never writes or changes one. A ref that carries
+   * a seal must come back equal, as a JSON value, to the ref that was issued, confirmToken apart,
+   * or it is bad_params. Opaque: a seal the server could not have made is bad_params too.
+   */
+  readonly seal?: string;
   readonly confirmToken?: ConfirmToken;
 };
 
@@ -581,8 +609,11 @@ export type EffectPresentText = {
 export type EffectInvoke = {
   readonly kind: 'invoke';
   readonly ref: ActionRef;
-  /** The same request as an ae command line, for a surface that can only spawn. */
-  readonly cliArgv: readonly string[];
+  /**
+   * The same request as an ae command line, for a surface that can only spawn. Absent when there is
+   * none.
+   */
+  readonly cliArgv?: readonly string[];
 };
 
 /**
@@ -628,7 +659,7 @@ export type InfraPlanChange = {
 
 /**
  * How many resources a plan adds, changes and destroys. A replace counts as one add and one
- * destroy.
+ * destroy; an adopt counts as none of the three.
  */
 export type InfraPlanSummary = {
   readonly add: number;
@@ -642,7 +673,15 @@ export type InfraPlan = {
   readonly id: string;
   /** The transcript item that produced the plan, when one did. */
   readonly producedBy?: ItemRef;
+  /**
+   * exact: the provider's own plan, the only kind an apply may name. Every plan the authority
+   * returns is exact. glance is anything less, and is for display.
+   */
   readonly fidelity: 'exact' | 'glance';
+  /**
+   * The name the provider is registered under. terraform and opentofu are the ones ae ships; an
+   * embedder registers others under names of its own.
+   */
   readonly provider: string;
   readonly stack: StackId;
   /** Where the spec is on the server's disk. Display only. */
@@ -733,6 +772,11 @@ export type ExecuteRefused = {
    * ahead.
    */
   readonly confirmToken?: ConfirmToken;
+  /**
+   * The plan this refusal is about: the one its confirmToken is bound to, or with plan_drifted the
+   * plan as it is now. Present whenever there is such a plan, whether or not data was left out.
+   */
+  readonly planHash?: PlanHash;
   /** The plan to review, with needs_confirmation and plan_drifted. */
   readonly data?: ExecuteData;
   readonly dataOmitted?: boolean;
@@ -761,6 +805,10 @@ export type ExecuteResult = ExecuteDone | ExecuteRefused | ExecuteFailed;
 /** A stack as it was registered. */
 export type InfraStackRecord = {
   readonly stack: StackId;
+  /**
+   * The name the provider is registered under. terraform and opentofu are the ones ae ships; an
+   * embedder registers others under names of its own.
+   */
   readonly provider: string;
   /** Where the spec is on the server's disk. Display only. */
   readonly specRoot: string;
@@ -792,7 +840,7 @@ export type InfraRevision = {
   /** The provider was asked to stop before it finished. */
   readonly interrupted?: boolean;
   readonly detail?: string;
-  /** Which surface asked: cli, serve-stdio, or whatever an embedder names itself. */
+  /** Which surface asked. cli and serve-stdio are ae's own; an embedder names itself. */
   readonly surface?: string;
 };
 
@@ -827,7 +875,7 @@ export type CommandsParams = {
   readonly session: SessionSelector;
   /** Keep the last this many. */
   readonly limit?: number;
-  /** Include commands run by the session's subagents. */
+  /** Include commands run by the session's subagents, after its own. */
   readonly subagents?: boolean;
   /** Keep only commands that failed, were denied or were interrupted. */
   readonly failed?: boolean;
@@ -885,7 +933,10 @@ export type WireContract = {
   readonly id: string;
   /** 1 is the first frozen revision. Every later revision only adds to the one before it. */
   readonly revision: number;
-  /** sha256 of the schema file the server was built with, as ae schema --digest prints it. */
+  /**
+   * sha256 of the bytes of the schema file the server was built with, as ae schema --digest prints
+   * it.
+   */
   readonly digest: string;
 };
 
@@ -894,8 +945,12 @@ export type Hello = {
   readonly server: string;
   readonly version: string;
   readonly contract: WireContract;
-  readonly pid: number;
-  /** When the server process started. With pid, it names the process across pid reuse. */
+  /** The server's process id. null when it is not a process the client could look up or signal. */
+  readonly pid: number | null;
+  /**
+   * Opaque: compare it, never parse it. With pid, it names the process across pid reuse. null when
+   * the server cannot tell.
+   */
   readonly pidStart: string | null;
   readonly methods: readonly (
       | 'hello'
@@ -928,7 +983,10 @@ export type SessionsResult = {
   readonly sessions: readonly SessionListItem[];
 };
 
-/** A session and its commands, oldest first. */
+/**
+ * A session and its commands, oldest first. With subagents, each subagent's commands follow the
+ * session's own, oldest first.
+ */
 export type CommandsResult = {
   readonly session: SessionFact;
   readonly commands: readonly CommandRow[];
@@ -937,6 +995,7 @@ export type CommandsResult = {
 
 /** One command in full: what it is, what it wrote, and what can be done about it. */
 export type ExplainResult = {
+  /** The command's index, as in a CommandRow. */
   readonly index: number;
   readonly command: CommandView;
   readonly output: OutputView;
@@ -945,6 +1004,7 @@ export type ExplainResult = {
 
 /** The text a command wrote. */
 export type OutputResult = {
+  /** The command's index, as in a CommandRow. */
   readonly index: number;
   readonly itemId: string;
   readonly text: string;
@@ -1040,8 +1100,8 @@ export type ResponseOk = {
 };
 
 /**
- * The request has no result. This is transport only: a refusal or a failed apply is a result and
- * arrives in a ResponseOk.
+ * The request has no result: the server did not start it, or could not answer it. A refusal or a
+ * failed apply is a result and arrives in a ResponseOk.
  */
 export type ResponseError = {
   readonly schema: SchemaVersion;

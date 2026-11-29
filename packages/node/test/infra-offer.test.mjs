@@ -129,8 +129,9 @@ test('a client that builds no ref: the status offers the first and every result 
   assert.equal(appliedAgain.receipt.seq, 2);
   assert.deepEqual(offeredIds(appliedAgain), ['infraPlan', 'infraRevert', 'infraDrift']);
 
-  // The revert is offered to the revision before, and the refusal that asks for its
-  // confirmation issues the revert that names the plan it showed.
+  // The revert is offered to the revision before. The refusal that asks for its
+  // confirmation offers the same ref again, seal and all: "the same ref plus the token" is
+  // the whole next request, whichever of the two the client kept.
   const revertRef = issued(appliedAgain, 'infraRevert');
 
   assert.deepEqual(revertRef.op, { op: 'infra_revert', targetRevision: 1 });
@@ -142,11 +143,19 @@ test('a client that builds no ref: the status offers the first and every result 
 
   const confirmRef = issued(revertAsked, 'infraRevert');
 
-  assert.deepEqual(confirmRef.op, {
-    op: 'infra_revert',
-    targetRevision: 1,
-    inversePlanHash: revertAsked.data.planHash,
+  assert.deepEqual(confirmRef, revertRef);
+  assert.equal(revertAsked.planHash, revertAsked.data.planHash);
+
+  // Reading that plan again offers the revert it belongs to, and never an apply: the spec
+  // it plans is not the one in the working tree.
+  const reread = await world.execute({
+    target: revertRef.target,
+    op: { op: 'infra_plan', targetRevision: 1 },
   });
+
+  assert.equal(reread.data.planHash, revertAsked.planHash);
+  assert.deepEqual(offeredIds(reread), ['infraPlan', 'infraRevert', 'infraDrift']);
+  assert.deepEqual(issued(reread, 'infraRevert'), revertRef);
 
   const reverted = await world.execute({ ...confirmRef, confirmToken: revertAsked.confirmToken });
 

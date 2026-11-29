@@ -103,14 +103,16 @@ export type Op =
   | { readonly op: 'fork'; readonly fromTurnId?: string }
   | { readonly op: 'diff' }
   // The stack lives on the target; provider and spec root never cross the wire.
-  | { readonly op: 'infra_plan' }
+  | {
+      readonly op: 'infra_plan';
+      /** Plan the spec of this ledger revision, as a revert to it would, not the working one. */
+      readonly targetRevision?: number;
+    }
   | { readonly op: 'infra_apply'; readonly planHash: string }
   | {
       readonly op: 'infra_revert';
       /** Ledger revision whose spec the stack converges to. */
       readonly targetRevision: number;
-      /** Hash of the plan the first revert step returned; absent on that first step. */
-      readonly inversePlanHash?: string;
     }
   | { readonly op: 'infra_drift' };
 
@@ -159,6 +161,11 @@ export interface ActionRef {
   readonly stateVersion?: number;
   /** Display tag for deduping buttons. The authority never compares it. */
   readonly argsHash?: string;
+  /**
+   * Set by the surface that issued the ref, never by a caller. A ref that carries one must
+   * come back equal to what was issued, `confirmToken` apart (`sealRef` in the node package).
+   */
+  readonly seal?: string;
   /** Server-issued, single-use. Proves that what was confirmed is what runs. */
   readonly confirmToken?: string;
 }
@@ -190,7 +197,8 @@ export type ActionEffect =
   | {
       readonly kind: 'invoke';
       readonly ref: ActionRef;
-      readonly cliArgv: readonly string[];
+      /** The same request as a command line. Absent when the surface has none for it. */
+      readonly cliArgv?: readonly string[];
     };
 
 export type ActionAvailability =
@@ -259,6 +267,11 @@ export interface ExecuteRefusal {
   readonly reason: RefusalCode;
   readonly detail?: string;
   readonly confirmToken?: string;
+  /**
+   * The plan the refusal is about: the one `confirmToken` is bound to, or with
+   * `plan_drifted` the plan as it is now. It is here even when `data` had to be left out.
+   */
+  readonly planHash?: string;
   readonly data?: ExecuteData;
   readonly dataOmitted?: boolean;
   /**
@@ -777,12 +790,13 @@ export interface ResolveInfraActionsOptions {
   readonly revertTo?: number;
 }
 
-/** A revert to offer: where to, and the plan it must run once that plan has been shown. */
+/**
+ * A revert to offer. The ref is the same before and after its plan has been shown: the
+ * confirm token, not the ref, is what binds the second step to that plan.
+ */
 export interface RevertOffer {
   /** Ledger revision whose spec the stack converges to. */
   readonly targetRevision: number;
-  /** Hash of the plan a first revert step returned. With it, the ref is the one to confirm. */
-  readonly inversePlanHash?: string;
 }
 
 export interface ResolveStackActionsOptions {
@@ -876,20 +890,15 @@ function infraActions(offer: InfraOffer): ActionDescriptor[] {
   }
 
   if (revert) {
-    const { targetRevision, inversePlanHash } = revert;
+    const { targetRevision } = revert;
     const to = String(targetRevision);
 
     actions.push(
       describe(
         'infraRevert',
         `Revert ${stack} to revision ${to}`,
-        inversePlanHash === undefined
-          ? { op: 'infra_revert', targetRevision }
-          : { op: 'infra_revert', targetRevision, inversePlanHash },
-        [
-          ...['ae', 'infra', 'revert', stack, '--to', to, '--at', at],
-          ...(inversePlanHash === undefined ? [] : ['--plan', inversePlanHash]),
-        ]
+        { op: 'infra_revert', targetRevision },
+        ['ae', 'infra', 'revert', stack, '--to', to, '--at', at]
       )
     );
   }

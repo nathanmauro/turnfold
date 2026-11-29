@@ -11,15 +11,29 @@ const MACHINE_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const EPOCH_RE = /^[0-9]{1,20}$/;
 const ADDR_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
+/**
+ * One thing in a session. `item` and `turn` are the kinds this build names; a uri may carry
+ * a kind it does not, and still names its session.
+ */
 export type SessionFragment =
-  { readonly kind: 'item'; readonly id: string } | { readonly kind: 'turn'; readonly id: string };
+  | { readonly kind: 'item'; readonly id: string }
+  | { readonly kind: 'turn'; readonly id: string }
+  | { readonly kind: 'other'; readonly name: string; readonly id: string };
 
 export interface ParsedSessionUri {
   readonly harness: Harness;
   readonly nativeId: string;
+  /** The subagent the uri names: the innermost when a subagent has one of its own. */
   readonly subagentId?: string;
+  /** Every `/sub/` part, outermost first. Present when the uri names a subagent. */
+  readonly subagentPath?: readonly string[];
   readonly fragment?: SessionFragment;
 }
+
+/** How deep a subagent of a subagent may be named. */
+export const MAX_SUBAGENT_DEPTH = 4;
+
+const FRAGMENT_KIND_RE = /^[a-z]{1,16}$/;
 
 export interface ParsedSlotUri {
   readonly machine: string;
@@ -47,7 +61,7 @@ export function isValidNativeId(id: string): boolean {
 export function makeSessionUri(
   harness: Harness,
   nativeId: string,
-  subagentId?: string,
+  subagent?: string | readonly string[],
   fragment?: SessionFragment
 ): SessionUri {
   if (!HARNESS_SET.has(harness)) {
@@ -60,7 +74,14 @@ export function makeSessionUri(
 
   let base = `agent://${harness}/${nativeId}`;
 
-  if (subagentId !== undefined) {
+  const subagentPath = subagent === undefined || typeof subagent === 'string' ? [] : subagent;
+  const path = typeof subagent === 'string' ? [subagent] : subagentPath;
+
+  if (path.length > MAX_SUBAGENT_DEPTH) {
+    throw new Error(`A subagent is named at most ${MAX_SUBAGENT_DEPTH} deep`);
+  }
+
+  for (const subagentId of path) {
     if (!SUBAGENT_ID_RE.test(subagentId) || subagentId.includes('..')) {
       throw new Error(`Invalid subagentId: ${subagentId}`);
     }
@@ -69,11 +90,13 @@ export function makeSessionUri(
   }
 
   if (fragment !== undefined) {
-    if (!FRAGMENT_ID_RE.test(fragment.id)) {
-      throw new Error(`Invalid fragment id: ${fragment.id}`);
+    const kind = fragment.kind === 'other' ? fragment.name : fragment.kind;
+
+    if (!FRAGMENT_KIND_RE.test(kind) || !FRAGMENT_ID_RE.test(fragment.id)) {
+      throw new Error(`Invalid fragment: ${kind}=${fragment.id}`);
     }
 
-    base += `#${fragment.kind}=${fragment.id}`;
+    base += `#${kind}=${fragment.id}`;
   }
 
   return base as SessionUri;
@@ -99,7 +122,7 @@ export function makeSlotUri(machine: string, addr: string, bootEpoch?: string): 
   return `herdr://${machine}/${addr}` as SlotUri;
 }
 
-/** Pure language-only parser for agent://<harness>/<nativeId>[/sub/<agentId>][#item=<id>|#turn=<id>]. */
+/** Pure language-only parser for agent://<harness>/<nativeId>[/sub/<agentId>]...[#<kind>=<id>]. */
 export function parseSessionUri(raw: string): ParsedSessionUri | null {
   if (typeof raw !== 'string' || !raw.startsWith('agent://')) {
     return null;
@@ -117,7 +140,9 @@ export function parseSessionUri(raw: string): ParsedSessionUri | null {
 
   const segments = pathPart.split('/');
 
-  if (segments.length !== 2 && segments.length !== 4) {
+  const subagentParts = segments.length - 2;
+
+  if (subagentParts < 0 || subagentParts % 2 !== 0 || subagentParts / 2 > MAX_SUBAGENT_DEPTH) {
     return null;
   }
 
@@ -128,21 +153,19 @@ export function parseSessionUri(raw: string): ParsedSessionUri | null {
     return null;
   }
 
-  let subagentId: string | undefined;
+  const subagentPath: string[] = [];
 
-  if (segments.length === 4) {
-    if (segments[2] !== 'sub') {
+  for (let at = 2; at < segments.length; at += 2) {
+    const candidate = segments[at + 1];
+
+    if (segments[at] !== 'sub' || !SUBAGENT_ID_RE.test(candidate) || candidate.includes('..')) {
       return null;
     }
 
-    const candidate = segments[3];
-
-    if (!SUBAGENT_ID_RE.test(candidate) || candidate.includes('..')) {
-      return null;
-    }
-
-    subagentId = candidate;
+    subagentPath.push(candidate);
   }
+
+  const subagentId = subagentPath.at(-1);
 
   let fragment: SessionFragment | undefined;
 
@@ -152,25 +175,17 @@ export function parseSessionUri(raw: string): ParsedSessionUri | null {
       return null;
     }
 
-    if (fragPart.startsWith('item=')) {
-      const id = fragPart.slice('item='.length);
+    const equals = fragPart.indexOf('=');
+    const name = fragPart.slice(0, Math.max(equals, 0));
+    const id = fragPart.slice(equals + 1);
 
-      if (!FRAGMENT_ID_RE.test(id)) {
-        return null;
-      }
-
-      fragment = { kind: 'item', id };
-    } else if (fragPart.startsWith('turn=')) {
-      const id = fragPart.slice('turn='.length);
-
-      if (!FRAGMENT_ID_RE.test(id)) {
-        return null;
-      }
-
-      fragment = { kind: 'turn', id };
-    } else {
+    if (equals < 0 || !FRAGMENT_KIND_RE.test(name) || !FRAGMENT_ID_RE.test(id)) {
       return null;
     }
+
+    // A kind this build does not name is kept, not refused: the uri still names its session.
+    fragment =
+      name === 'item' || name === 'turn' ? { kind: name, id } : { kind: 'other', name, id };
   }
 
   const result: ParsedSessionUri = {
@@ -179,14 +194,18 @@ export function parseSessionUri(raw: string): ParsedSessionUri | null {
   };
 
   if (subagentId !== undefined) {
-    return fragment !== undefined ? { ...result, subagentId, fragment } : { ...result, subagentId };
+    const named = { ...result, subagentId, subagentPath };
+
+    return fragment !== undefined ? { ...named, fragment } : named;
   }
 
   return fragment !== undefined ? { ...result, fragment } : result;
 }
 
 export function formatSessionUri(parsed: ParsedSessionUri): SessionUri {
-  return makeSessionUri(parsed.harness, parsed.nativeId, parsed.subagentId, parsed.fragment);
+  const subagent = parsed.subagentPath ?? parsed.subagentId;
+
+  return makeSessionUri(parsed.harness, parsed.nativeId, subagent, parsed.fragment);
 }
 
 /** Pure language-only parser for herdr://<machine>[@<bootEpoch>]/<addr>. */

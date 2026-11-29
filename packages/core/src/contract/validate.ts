@@ -6,7 +6,11 @@
  * Two modes:
  *
  * - tolerant (default): what a client runs on responses. Properties, enum values and union
- *   members it does not know pass, so a client survives a server that has gained some.
+ *   members it does not know pass, so a client survives a server that has gained some. Two
+ *   kinds of value it checks for their JSON type and no further: one the schema marks
+ *   verbatim, which goes back as it came, and one of a shape the schema does not promise
+ *   (experimental or unstable), whose inside may be anything by the time a newer server
+ *   sends it.
  * - strict: what the server runs on requests and the tests run on everything. Every object
  *   is closed and every open enum is held to its known values.
  */
@@ -63,6 +67,13 @@ export function jsonTypeOf(value: unknown): string {
   }
 
   return typeof value;
+}
+
+const UNPROMISED = new Set(['experimental', 'unstable']);
+
+/** Whether `node` is a shape whose contents the contract does not promise. */
+export function isUnpromised(node: SchemaNode): boolean {
+  return UNPROMISED.has(String(node['x-agentic-stability']));
 }
 
 function matchesType(wanted: string, actual: string): boolean {
@@ -184,6 +195,12 @@ class Run {
 
         return;
       }
+    }
+
+    // A client looks no further into a value it sends back or one it was promised nothing
+    // about. A union has already matched an unpromised member by its discriminator.
+    if (!this.strict && (node['x-agentic-verbatim'] === true || isUnpromised(node))) {
+      return;
     }
 
     if ('const' in node && value !== node['const']) {

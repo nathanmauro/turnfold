@@ -5,6 +5,7 @@ import {
   type InfraPlanArtifact,
   type Op,
   SCHEMA_VERSION,
+  encodeWireJson,
   isValidStackId,
   makeStackUri,
   sanitizeDisplayText,
@@ -154,7 +155,7 @@ function planLines(plan: InfraPlanArtifact): string[] {
 }
 
 function emitJson(io: CliIo, body: object): void {
-  io.stdout(`${JSON.stringify({ schema: SCHEMA_VERSION, ...body }, null, 2)}\n`);
+  io.stdout(`${encodeWireJson({ schema: SCHEMA_VERSION, ...body }, 2)}\n`);
 }
 
 /** The plan a result carries, when it carries one. */
@@ -417,16 +418,17 @@ export async function runInfraCli(
           return usage('revert needs --to <revision> (listed by "ae infra log")');
         }
 
-        const op: Op =
-          planHash === undefined
-            ? { op: 'infra_revert', targetRevision: to }
-            : { op: 'infra_revert', targetRevision: to, inversePlanHash: planHash };
+        // The token names the plan. A revert that named one as well could disagree with it.
+        if (planHash !== undefined) {
+          return usage('revert takes no --plan: the confirm token is bound to the plan shown');
+        }
+
+        const op: Op = { op: 'infra_revert', targetRevision: to };
 
         ref = makeRef('infraRevert', stack, op, at, confirm);
 
         confirmArgv = (token, plan) =>
-          `ae infra revert ${stack} --to ${to} --at ${plan.stateVersion} ` +
-          `--plan ${plan.planHash} --confirm ${token}`;
+          `ae infra revert ${stack} --to ${to} --at ${plan.stateVersion} --confirm ${token}`;
       }
 
       const result = await execute(ref);
@@ -470,7 +472,7 @@ export async function runInfraCli(
       // always the one before this.
       const undo = result.actions?.find((action) => action.id === 'infraRevert')?.effect;
 
-      if (undo?.kind === 'invoke') {
+      if (undo?.kind === 'invoke' && undo.cliArgv) {
         io.stdout(`Undo: ${undo.cliArgv.join(' ')}\n`);
       }
 

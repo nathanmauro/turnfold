@@ -45,6 +45,9 @@ const TYPES = new Set(['null', 'boolean', 'integer', 'number', 'string', 'array'
 const STABILITY = new Set(['stable', 'experimental', 'unstable']);
 const MAX_SAFE = 9007199254740991;
 
+// A definition, as opposed to anything inside one.
+const DEFINITION_PATH = /^\/\$defs\/[^/]+$/;
+
 // Constructs that do not mean the same thing in ECMAScript, Python `re`, Java and RE2.
 const PATTERN_HAZARDS = /\(\?|\\[dDwWsSbBpPkuUx0-9]/;
 
@@ -52,6 +55,10 @@ type Nodes = Readonly<Record<string, SchemaNode>>;
 
 function isNode(value: unknown): value is SchemaNode {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isGreaseValue(value: unknown): boolean {
+  return typeof value === 'string' && value.startsWith(GREASE_PREFIX);
 }
 
 function isScalar(value: unknown): boolean {
@@ -267,6 +274,19 @@ class Linter {
 
     if (stability !== undefined && !STABILITY.has(String(stability))) {
       this.add(`${path}/x-agentic-stability`, 'must be stable, experimental or unstable');
+    }
+
+    // A mark on a property could never be dropped: the gate freezes it with the shape
+    // around it, and compares the insides it was meant to excuse.
+    if (stability !== undefined && !DEFINITION_PATH.test(path)) {
+      this.add(`${path}/x-agentic-stability`, 'sits on a definition and nowhere else');
+    }
+
+    // Grease may invent a value as well as a name, so the contract can have neither.
+    const values = [node['const'], ...(Array.isArray(known) ? known : [])];
+
+    if (values.some(isGreaseValue)) {
+      this.add(path, `no value in the contract starts with ${GREASE_PREFIX}: grease owns those`);
     }
 
     // Only a whole object can be handed back untouched, and "not verbatim" is said by silence.

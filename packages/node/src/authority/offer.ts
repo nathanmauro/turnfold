@@ -9,13 +9,15 @@ import {
   resolveStackActions,
 } from '@agentic-sdk/core';
 import { type Authority, type StackStatus, stackStatusView } from './execute.js';
+import { sealActions } from './seal.js';
 
 /**
  * What a surface offers next. The authority decides what runs; this only says what could be
  * asked for, as refs the caller sends back verbatim, so a client never has to build one.
  *
  * Nothing here is authority. Every ref it issues goes through every gate when it comes back,
- * and one that has gone stale in the meantime is refused like any other.
+ * and one that has gone stale in the meantime is refused like any other. Each is sealed, so
+ * a surface can tell one that came back changed (`seal.ts`).
  */
 
 /** Every infra op. A surface that carries fewer says so in `runtime`. */
@@ -33,7 +35,7 @@ export function stackStatusResult(
 ): InfraStatusResult {
   const view = stackStatusView(status);
 
-  return { status: view, actions: resolveStackActions(view, { runtime }) };
+  return { status: view, actions: sealActions(resolveStackActions(view, { runtime })) };
 }
 
 /** The plan a result shows, when it shows one. */
@@ -66,8 +68,9 @@ function stackOf(ref: ActionRef): string | undefined {
  * read the status.
  *
  * The plan a result shows is offered for apply unless it has already run (there is a
- * receipt) or it was a revert's: a revert plans a spec that is not in the working tree, so
- * what follows a refused revert is that revert, naming the plan it showed.
+ * receipt) or it is of an earlier revision's spec, which is not in the working tree. What
+ * follows a refused revert, or a plan of the revision a revert would go to, is that revert:
+ * the same ref before and after, since the token is what binds it to the plan shown.
  */
 export function withNextActions(
   authority: Pick<Authority, 'status'>,
@@ -90,18 +93,17 @@ export function withNextActions(
   const op = ref.op;
   const plan = shownPlan(result);
   const ran = result.outcome === 'done' && result.receipt !== undefined;
-  const asksRevert = op.op === 'infra_revert';
+  const pastRevision =
+    op.op === 'infra_revert' || op.op === 'infra_plan' ? op.targetRevision : undefined;
 
   const pendingRevert: RevertOffer | undefined =
-    asksRevert && result.outcome === 'refused' && plan
-      ? { targetRevision: op.targetRevision, inversePlanHash: plan.planHash }
-      : undefined;
+    pastRevision !== undefined && plan && !ran ? { targetRevision: pastRevision } : undefined;
 
   const actions = resolveStackActions(stackStatusView(status), {
     runtime,
-    ...(plan && !ran && !asksRevert ? { plan } : {}),
+    ...(plan && !ran && pastRevision === undefined ? { plan } : {}),
     ...(pendingRevert ? { revert: pendingRevert } : {}),
   });
 
-  return { ...result, actions };
+  return { ...result, actions: sealActions(actions) };
 }

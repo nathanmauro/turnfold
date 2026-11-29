@@ -14,6 +14,7 @@ import {
   type WireHello,
   type WireId,
   type WireLimits,
+  encodeWireJson,
   isOpKind,
 } from '@agentic-sdk/core';
 import {
@@ -33,6 +34,8 @@ import {
   TailCursorCache,
   createAuthority,
   processStartTime,
+  sealProblem,
+  sealRef,
   stackStatusResult,
   withNextActions,
 } from '@agentic-sdk/node';
@@ -333,7 +336,9 @@ export function serve(opts: ServeOptions): ServeHandle {
   const outputHighWater = opts.outputHighWaterBytes ?? DEFAULT_OUTPUT_HIGH_WATER_BYTES;
   const allow = new Set<string>(opts.allow ?? []);
   const authority = opts.authority ?? createAuthority({ surface: 'serve-stdio' });
-  const grease = opts.grease === undefined ? undefined : contractGrease(opts.grease);
+  // A greased ref is sealed again over its grease: taking the grease off is changing the ref.
+  const grease =
+    opts.grease === undefined ? undefined : contractGrease(opts.grease, { reseal: sealRef });
 
   // What this server can be asked to run, for the actions it offers: every read-only op, and
   // the mutating ones its parent allowed. An action for anything else is shown as unavailable.
@@ -383,7 +388,7 @@ export function serve(opts: ServeOptions): ServeHandle {
     const response = { schema: SCHEMA_VERSION, id, ok: false, error: { code, phase, message } };
 
     answered += id === null ? 0 : 1;
-    writer.write(`${JSON.stringify(grease ? grease('Response', response) : response)}\n`);
+    writer.write(`${encodeWireJson(grease ? grease('Response', response) : response)}\n`);
   };
 
   const respond = (id: WireId, name: string, result: unknown, slim?: Method['slim']): void => {
@@ -391,13 +396,13 @@ export function serve(opts: ServeOptions): ServeHandle {
       const response = { schema: SCHEMA_VERSION, id, ok: true, result: body };
 
       if (!grease) {
-        return `${JSON.stringify(response)}\n`;
+        return `${encodeWireJson(response)}\n`;
       }
 
       // The envelope does not describe a result, so the result is greased as what it is.
       response.result = grease(CONTRACT_METHODS[name].result, body);
 
-      return `${JSON.stringify(grease('Response', response))}\n`;
+      return `${encodeWireJson(grease('Response', response))}\n`;
     };
 
     const fits = (line: string): boolean => Buffer.byteLength(line) <= limits.maxResponseBytes;
@@ -536,15 +541,23 @@ export function serve(opts: ServeOptions): ServeHandle {
   ]);
 
   /**
-   * A ref round-trips verbatim, so a greased server gets its own grease back inside one. It
-   * takes that off before the strict check; nothing else about a request is relaxed.
+   * A ref round-trips verbatim. One that carries a seal is held to it first, as it arrived:
+   * a ref that was issued and came back changed is `bad_params`, whatever the change was.
+   * A greased server then takes its own grease off the ref before the strict check; nothing
+   * else about a request is relaxed.
    */
-  const ungreased = (params: unknown): unknown => {
-    if (!grease || !isPlainObject(params) || !('ref' in params)) {
+  const returnedRef = (params: unknown): unknown => {
+    if (!isPlainObject(params) || !('ref' in params)) {
       return params;
     }
 
-    return { ...params, ref: stripGrease(params['ref']) };
+    const problem = sealProblem(params['ref']);
+
+    if (problem !== null) {
+      throw new WireProblem('bad_params', `/params/ref ${problem}`);
+    }
+
+    return grease ? { ...params, ref: stripGrease(params['ref']) } : params;
   };
 
   /** Parses one line into a request, or says why it cannot be one. */
@@ -656,7 +669,7 @@ export function serve(opts: ServeOptions): ServeHandle {
     let params: Params;
 
     try {
-      params = checkParams(name, ungreased(envelope.params));
+      params = checkParams(name, returnedRef(envelope.params));
       method.admit?.(params);
     } catch (err) {
       failFrom(id, err, 'rejected');

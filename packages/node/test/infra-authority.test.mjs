@@ -508,16 +508,32 @@ test('revert converges to an earlier revision in two confirmed steps and is a ne
   assert.equal(asked.reason, 'needs_confirmation');
   assert.deepEqual(readFileSync(join(world.specRoot, 'spec.json')), working);
 
+  // The refusal names the plan its token is bound to, apart from showing it.
+  assert.equal(asked.planHash, asked.data.planHash);
+
+  // The plan can be read again without asking to revert: a plan of revision 1's spec is the
+  // plan the revert showed, and reading it leaves the working spec alone too.
+  const reread = await world.authority.execute(makeRef({ op: 'infra_plan', targetRevision: 1 }));
+
+  assert.equal(reread.outcome, 'done');
+  assert.equal(reread.data.planHash, asked.planHash);
+  assert.deepEqual(reread.data.changes, asked.data.changes);
+  assert.deepEqual(readFileSync(join(world.specRoot, 'spec.json')), working);
+
+  const noSuch = await world.authority.execute(makeRef({ op: 'infra_plan', targetRevision: 9 }));
+
+  assert.equal(noSuch.reason, 'unsupported');
+  assert.match(noSuch.detail, /unknown_revision/);
+
   // The same holds for every other way a revert ends before it claims a sequence: here the
-  // plan it names is not the plan there is.
-  const drifted = await world.authority.execute(
-    makeRef(
-      { op: 'infra_revert', targetRevision: 1, inversePlanHash: `hmac-sha256:${'0'.repeat(64)}` },
-      2
-    )
+  // token is not one the authority issued. It asks again, and the token it had issued is
+  // spent by the attempt.
+  const forged = await world.authority.execute(
+    makeRef({ op: 'infra_revert', targetRevision: 1 }, 2, 'x'.repeat(24))
   );
 
-  assert.equal(drifted.reason, 'plan_drifted');
+  assert.equal(forged.reason, 'needs_confirmation');
+  assert.notEqual(forged.confirmToken, asked.confirmToken);
   assert.deepEqual(readFileSync(join(world.specRoot, 'spec.json')), working);
   assert.deepEqual(asked.data.summary, { add: 0, change: 1, destroy: 1 });
 
@@ -539,11 +555,7 @@ test('revert converges to an earlier revision in two confirmed steps and is a ne
   assert.equal(applyAsked.reason, 'needs_confirmation');
 
   const crossed = await world.authority.execute(
-    makeRef(
-      { op: 'infra_revert', targetRevision: 1, inversePlanHash: asked.data.planHash },
-      2,
-      applyAsked.confirmToken
-    )
+    makeRef({ op: 'infra_revert', targetRevision: 1 }, 2, applyAsked.confirmToken)
   );
 
   assert.equal(crossed.reason, 'needs_confirmation');
@@ -552,12 +564,8 @@ test('revert converges to an earlier revision in two confirmed steps and is a ne
 
   writeFileSync(join(world.specRoot, 'spec.json'), working);
 
-  // Step 2: the same path as an apply, bound to the plan step 1 returned.
-  const revertOp = {
-    op: 'infra_revert',
-    targetRevision: 1,
-    inversePlanHash: asked.data.planHash,
-  };
+  // Step 2: the same ref with the token. The token is what binds it to the plan shown.
+  const revertOp = { op: 'infra_revert', targetRevision: 1 };
   const reverted = await world.authority.execute(makeRef(revertOp, 2, crossed.confirmToken));
 
   assert.equal(reverted.outcome, 'done');

@@ -40,7 +40,8 @@ export interface CommandView {
   readonly turnId: string;
   readonly sessionUri: SessionUri;
   readonly liveness: Liveness;
-  readonly atMs: number;
+  /** When the command was issued. null when the harness does not say. */
+  readonly atMs: number | null;
   readonly durationMs: number | null;
   /** Raw runnable command (never mutated into label). */
   readonly command: string;
@@ -308,7 +309,8 @@ export function describeCommand(fact: CommandFact, commentary?: string): Command
     turnId: fact.ref.turnId,
     sessionUri: fact.ref.session,
     liveness: fact.liveness,
-    atMs: fact.atMs,
+    // A fact with no timestamp says 0. A view says it does not know.
+    atMs: fact.atMs > 0 ? fact.atMs : null,
     durationMs: fact.durationMs,
     command: fact.command,
     label,

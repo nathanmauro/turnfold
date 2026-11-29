@@ -49,8 +49,12 @@ export interface DiscoveredTranscript {
 }
 
 /** The last three are null for a harness that keeps no transcript file; this one always does. */
-/** `agent://<harness>/<id>`: the form of a session uri a selector may take. */
-const SELECTOR_URI_RE = /^agent:\/\/([a-z][a-z0-9-]*)\/([^/#]+)$/;
+/**
+ * `agent://<harness>/<id>[/sub/<agentId>]...`: the form of a session uri a selector may take.
+ * The transcript it resolves to is the session's own; which subagent of it was named is for
+ * the caller to look up in what it loads.
+ */
+const SELECTOR_URI_RE = /^agent:\/\/([a-z][a-z0-9-]*)\/([^/#]+)((?:\/sub\/[^/#]+)*)$/;
 
 export interface SessionListItem {
   readonly uri: SessionUri;

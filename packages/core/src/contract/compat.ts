@@ -12,10 +12,14 @@ import {
  * and this says what an addition is.
  *
  * Allowed: a new definition; a new optional property; a new value of an open enum; a new
- * member of an open union; a new method, document or op; a changed description. The list is
- * the whole of it: a node is compared key by key, and a key this file has no rule for must
- * say exactly what it said, in both directions. A keyword nobody thought of when the gate
- * was written (`minItems`, `format`, `allOf`) is therefore a change, not a blind spot.
+ * member of an open union; a new method, document or op; a new rule. The list is the whole
+ * of it: a node is compared key by key, and a key this file has no rule for must say
+ * exactly what it said, in both directions. A keyword nobody thought of when the gate was
+ * written (`minItems`, `format`, `allOf`) is therefore a change, not a blind spot.
+ *
+ * A description is one of those keys. It is where the contract says what a value means, in
+ * what order things come and how they are counted, and nothing else could tell "oldest
+ * first" from "newest first". What only explains belongs in the kit's README.
  *
  * Not allowed: removing or renaming anything; changing a type, a const, a closed enum, a
  * closed union, a bound, a length, a pattern, a discriminator or an unknown-value reading;
@@ -29,9 +33,15 @@ import {
  *
  * A definition marked experimental or unstable in `frozen` was never promised, so its inside
  * is not compared. It still may not vanish, and a promised shape may not become unpromised.
- * One thing about it is promised all the same: where it is a member of a promised union, it
- * stays an object with the discriminator value it had, or it would start matching as one of
- * its stable siblings. The same goes for a row of the ops table whose op is unpromised.
+ * What a reader checks of one is promised all the same (the profile says a reader checks
+ * its JSON type and, in a union, its discriminator): it keeps its type, and where it is a
+ * member of a promised union it keeps the discriminator value it had, or it would start
+ * matching as one of its stable siblings. A row of the ops table whose op is unpromised
+ * stays in the table and may say anything.
+ *
+ * Key order is not content. Two nodes that differ only in it are the same here, though the
+ * file is not: one revision is one file, byte for byte, and `sameRevisionIssues` holds a
+ * schema to that.
  */
 
 type Nodes = Readonly<Record<string, SchemaNode>>;
@@ -40,7 +50,6 @@ const UNPROMISED = new Set(['experimental', 'unstable']);
 
 /** Keys with a rule of their own below. Every other key must say exactly what it said. */
 const RULED_KEYS = new Set([
-  'description',
   'properties',
   'required',
   'additionalProperties',
@@ -54,8 +63,27 @@ function isNode(value: unknown): value is SchemaNode {
   return jsonTypeOf(value) === 'object';
 }
 
+/** Key order is not content: two values that differ only in it are the same. */
+function canonical(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map(canonical);
+  }
+
+  if (!isNode(value)) {
+    return value;
+  }
+
+  const sorted: Record<string, unknown> = {};
+
+  for (const key of Object.keys(value).sort()) {
+    sorted[key] = canonical(value[key]);
+  }
+
+  return sorted;
+}
+
 function same(left: unknown, right: unknown): boolean {
-  return JSON.stringify(left) === JSON.stringify(right);
+  return JSON.stringify(canonical(left)) === JSON.stringify(canonical(right));
 }
 
 function isUnpromised(node: SchemaNode): boolean {
@@ -64,7 +92,7 @@ function isUnpromised(node: SchemaNode): boolean {
 
 /** What tells one member of a union from another: the definition it names, or its text. */
 function memberKey(member: SchemaNode): string {
-  return defName(member['$ref']) ?? JSON.stringify(member);
+  return defName(member['$ref']) ?? JSON.stringify(canonical(member));
 }
 
 class Comparison {
@@ -169,8 +197,24 @@ class Comparison {
   }
 
   /**
-   * An unpromised member of a promised union may change inside, but not in what a reader
-   * matches it by: its type and the value that tells it from its siblings.
+   * An unpromised definition may change inside, but not in the one thing a reader checks
+   * wherever it meets one: its JSON type. That holds for a union as well, which has none.
+   */
+  unpromised(name: string, was: SchemaNode, now: SchemaNode): void {
+    const path = `/$defs/${name}`;
+
+    if (!same(was['type'], now['type'])) {
+      this.add(`${path}/type`, `is frozen: it was ${JSON.stringify(was['type'] ?? null)}`);
+    }
+
+    if (Array.isArray(was['oneOf']) !== Array.isArray(now['oneOf'])) {
+      this.add(`${path}/oneOf`, 'is frozen: a union stays a union and nothing becomes one');
+    }
+  }
+
+  /**
+   * An unpromised member of a promised union also keeps what a reader matches it by: the
+   * value that tells it from its siblings.
    */
   private unpromisedMember(name: string | null, discriminator: string): void {
     const was = name === null ? undefined : this.frozenDefs[name];
@@ -183,10 +227,6 @@ class Comparison {
     const path = `/$defs/${name}`;
     const tag = (node: SchemaNode): unknown =>
       (node['properties'] as Nodes | undefined)?.[discriminator];
-
-    if (!same(was['type'], now['type'])) {
-      this.add(`${path}/type`, `is frozen: it was ${JSON.stringify(was['type'])}`);
-    }
 
     if (!same(tag(was), tag(now))) {
       this.add(
@@ -270,25 +310,6 @@ class Comparison {
   }
 }
 
-/** Key order is not content: two files that differ only in it are the same schema. */
-function canonical(value: unknown): unknown {
-  if (Array.isArray(value)) {
-    return value.map(canonical);
-  }
-
-  if (!isNode(value)) {
-    return value;
-  }
-
-  const sorted: Record<string, unknown> = {};
-
-  for (const key of Object.keys(value).sort()) {
-    sorted[key] = canonical(value[key]);
-  }
-
-  return sorted;
-}
-
 /**
  * Every way `current` breaks a peer written against `frozen`. No issues means it is `frozen`
  * or an addition to it.
@@ -302,11 +323,11 @@ export function compatIssues(frozen: ContractSchema, current: ContractSchema): C
     comparison.add('/$id', 'is frozen: another id is another contract');
   }
 
-  // One revision is one file. Any difference, a reworded description included, changes the
-  // digest a client may have pinned, so it needs a number of its own.
+  // One revision is one file. Any difference changes the digest a client may have pinned,
+  // the order of two keys included, so it needs a number of its own.
   const wasRevision = was['revision'];
   const nowRevision = now['revision'];
-  const changed = !same(canonical(frozen), canonical(current));
+  const changed = JSON.stringify(frozen) !== JSON.stringify(current);
 
   if (!Number.isSafeInteger(nowRevision) || !Number.isSafeInteger(wasRevision)) {
     comparison.add('/x-agentic/revision', 'must be an integer');
@@ -341,7 +362,8 @@ export function compatIssues(frozen: ContractSchema, current: ContractSchema): C
     if (!counterpart) {
       comparison.add(path, 'was removed');
     } else if (isUnpromised(node)) {
-      // Never promised: free to change, and free to be promised now.
+      // Never promised: free to change inside, and free to be promised now.
+      comparison.unpromised(name, node, counterpart);
     } else if (isUnpromised(counterpart)) {
       comparison.add(`${path}/x-agentic-stability`, 'a frozen shape cannot become unpromised');
     } else {
@@ -350,4 +372,30 @@ export function compatIssues(frozen: ContractSchema, current: ContractSchema): C
   }
 
   return comparison.issues;
+}
+
+/**
+ * One revision is one file. `text` claims a revision that is already frozen as `frozenText`,
+ * so the two must be the same bytes: the digest a client pins is of the bytes, and a
+ * reordered key or a changed line ending moves it as surely as a new property does.
+ */
+export function sameRevisionIssues(frozenText: string, text: string): ContractIssue[] {
+  if (frozenText === text) {
+    return [];
+  }
+
+  let at = 0;
+
+  while (at < frozenText.length && frozenText[at] === text[at]) {
+    at += 1;
+  }
+
+  const line = frozenText.slice(0, at).split('\n').length;
+
+  return [
+    {
+      path: '/x-agentic/revision',
+      message: `the file differs from the frozen file of its own revision, first at line ${line}`,
+    },
+  ];
 }

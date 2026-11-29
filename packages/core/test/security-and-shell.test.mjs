@@ -131,8 +131,28 @@ test('URI parser enforces strict nativeId, subagent paths, single fragment rule,
     harness: 'claude',
     nativeId: 'abc-123',
     subagentId: 'agent_42',
+    subagentPath: ['agent_42'],
     fragment: { kind: 'item', id: 'toolu_1' },
   });
+  assert.equal(formatSessionUri(parsedSub), subUri);
+
+  // A subagent of a subagent, four deep at most, and a kind of thing this build does not
+  // name: the uri still names its session, and comes back out as it went in.
+  const deepUri = 'agent://claude/abc-123/sub/a1/sub/b2#message=m_7';
+  const parsedDeep = parseSessionUri(deepUri);
+
+  assert.deepEqual(parsedDeep, {
+    harness: 'claude',
+    nativeId: 'abc-123',
+    subagentId: 'b2',
+    subagentPath: ['a1', 'b2'],
+    fragment: { kind: 'other', name: 'message', id: 'm_7' },
+  });
+  assert.equal(formatSessionUri(parsedDeep), deepUri);
+  assert.equal(parseSessionUri('agent://claude/abc/sub/a/sub/b/sub/c/sub/d/sub/e'), null);
+  assert.equal(parseSessionUri('agent://claude/abc/sub'), null);
+  assert.equal(parseSessionUri('agent://claude/abc/part/a'), null);
+  assert.equal(parseSessionUri('agent://claude/abc#Item=i1'), null);
 
   // Never allow both #turn= and #item= together!
   assert.equal(parseSessionUri('agent://claude/abc#turn=t1&item=i1'), null);
@@ -400,21 +420,21 @@ test('resolveStackActions offers what the ledger allows, at the state the ledger
     assert.equal(ids(offered).includes('infraApply'), false, `a plan that ${why}`);
   }
 
-  // A revert waiting on its confirmation names the plan it showed, on both of its faces.
-  const pending = resolveStackActions(status, {
-    runtime,
-    revert: { targetRevision: 1, inversePlanHash: 'hmac-sha256:feedface' },
-  });
+  // A revert waiting on its confirmation is the same ref it was before its plan was shown,
+  // on both of its faces: the token is what names the plan, so the ref has nothing to add.
+  const pending = resolveStackActions(status, { runtime, revert: { targetRevision: 1 } });
   const pendingRevert = pending.find((action) => action.id === 'infraRevert');
 
-  assert.deepEqual(pendingRevert.effect.ref.op, {
-    op: 'infra_revert',
-    targetRevision: 1,
-    inversePlanHash: 'hmac-sha256:feedface',
-  });
+  assert.deepEqual(pendingRevert.effect.ref, refOf(bare, 'infraRevert'));
   assert.deepEqual(pendingRevert.effect.cliArgv, [
-    ...['ae', 'infra', 'revert', 'gcp-lab', '--to', '1', '--at', '2'],
-    ...['--plan', 'hmac-sha256:feedface'],
+    'ae',
+    'infra',
+    'revert',
+    'gcp-lab',
+    '--to',
+    '1',
+    '--at',
+    '2',
   ]);
 
   // While another writer holds the stack, nothing that mutates is on offer; reads are.

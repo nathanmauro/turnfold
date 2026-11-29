@@ -11,7 +11,16 @@ import { type ContractSchema, type SchemaNode, jsonTypeOf, resolveNode } from '.
  * Only properties are added. An open enum is never given an invented value and a union
  * never an invented member: those would be lies about what happened. The golden vectors
  * cover those two.
+ *
+ * A value that is sent back (`x-agentic-verbatim`, a ref) is greased like any other, and
+ * then handed to `reseal`: the server seals it again over the grease, so a client that
+ * returns it with the grease taken off is told so.
  */
+
+export interface GreaseOptions {
+  /** Called with each greased verbatim value. What it returns is what goes out. */
+  readonly reseal?: (value: Record<string, unknown>) => unknown;
+}
 
 /** Every name grease adds starts with this. The contract never defines such a name. */
 export const GREASE_PREFIX = 'x-grease-';
@@ -43,7 +52,8 @@ class Greaser {
 
   constructor(
     private readonly schema: ContractSchema,
-    seed: number
+    seed: number,
+    private readonly reseal: GreaseOptions['reseal']
   ) {
     this.random = generator(seed);
   }
@@ -86,7 +96,13 @@ class Greaser {
       return items ? value.map((item) => this.walk(items, item)) : value;
     }
 
-    return isObject(value) ? this.object(node, value) : value;
+    if (!isObject(value)) {
+      return value;
+    }
+
+    const greased = this.object(node, value);
+
+    return node['x-agentic-verbatim'] === true && this.reseal ? this.reseal(greased) : greased;
   }
 
   private object(node: SchemaNode, value: Record<string, unknown>): Record<string, unknown> {
@@ -116,8 +132,12 @@ class Greaser {
 /** Adds grease to values of a definition. One seed gives one sequence of additions. */
 export type Grease = (def: string, value: unknown) => unknown;
 
-export function createGrease(schema: ContractSchema, seed: number): Grease {
-  const greaser = new Greaser(schema, seed);
+export function createGrease(
+  schema: ContractSchema,
+  seed: number,
+  opts: GreaseOptions = {}
+): Grease {
+  const greaser = new Greaser(schema, seed, opts.reseal);
 
   return (def, value) => greaser.walk({ $ref: `#/$defs/${def}` }, value);
 }

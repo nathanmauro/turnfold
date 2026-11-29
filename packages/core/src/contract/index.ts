@@ -1,4 +1,4 @@
-import { type Grease, createGrease } from './grease.js';
+import { type Grease, type GreaseOptions, createGrease } from './grease.js';
 import { type ReadOptions, readContractValue } from './read.js';
 import { CONTRACT_DIGEST, CONTRACT_SCHEMA_TEXT } from './schema.gen.js';
 import {
@@ -80,6 +80,6 @@ export function readContract(def: string, value: unknown, opts: ReadOptions = {}
 }
 
 /** Grease for the published contract. See `grease.ts`. */
-export function contractGrease(seed: number): Grease {
-  return createGrease(CONTRACT_SCHEMA, seed);
+export function contractGrease(seed: number, opts: GreaseOptions = {}): Grease {
+  return createGrease(CONTRACT_SCHEMA, seed, opts);
 }

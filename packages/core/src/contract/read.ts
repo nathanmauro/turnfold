@@ -2,6 +2,7 @@ import {
   type ContractSchema,
   type SchemaNode,
   discriminatorConst,
+  isUnpromised,
   jsonTypeOf,
   resolveNode,
 } from './validate.js';
@@ -16,6 +17,10 @@ import {
  *   (`x-agentic-unknown`), or stays as it is when the schema says to carry it opaquely;
  * - a union member with an unknown discriminator is cut down to its discriminator: the
  *   reader knows what it is called and nothing more, so it cannot act on it;
+ * - so is a member this schema knows and does not promise (experimental or unstable): what
+ *   is inside one may have changed by the time a newer server sends it. An unpromised value
+ *   that is not a union member (`Diagnostics`) has nothing to be cut down to: it comes out
+ *   whole, to show and never to act on;
  * - a value marked `x-agentic-verbatim` (an `ActionRef`) is none of the reader's business:
  *   it comes out exactly as it went in, because it is sent back, and a ref with the parts a
  *   newer server added taken off is a different request that an older rule would accept.
@@ -102,11 +107,27 @@ function readNode(reading: Reading, at: SchemaNode, value: unknown): unknown {
   if (Array.isArray(node['oneOf'])) {
     const choice = chooseMember(reading.schema, node, value);
 
-    if (choice.kind === 'member') {
-      return readNode(reading, choice.member, value);
+    if (choice.kind === 'unknown') {
+      return { [choice.discriminator]: choice.tag };
     }
 
-    return choice.kind === 'unknown' ? { [choice.discriminator]: choice.tag } : value;
+    if (choice.kind === 'none') {
+      return value;
+    }
+
+    const discriminator = node['x-agentic-discriminator'];
+    const unpromised = isUnpromised(resolveNode(reading.schema, choice.member));
+
+    // Known by name, promised nothing about: read like a member this build cannot name.
+    if (unpromised && typeof discriminator === 'string' && isObject(value)) {
+      return { [discriminator]: value[discriminator] };
+    }
+
+    return readNode(reading, choice.member, value);
+  }
+
+  if (isUnpromised(node)) {
+    return value;
   }
 
   if (typeof value === 'string') {
