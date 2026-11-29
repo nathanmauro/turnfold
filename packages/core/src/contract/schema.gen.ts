@@ -306,21 +306,22 @@ export const CONTRACT_SCHEMA_TEXT: string = String.raw`{
     },
     "LineageSubagent": {
       "type": "object",
-      "description": "A session started by a tool call in another session.",
-      "x-agentic-stability": "experimental",
+      "description": "A session that another session started and that runs inside it.",
       "properties": {
         "kind": {
           "type": "string",
           "const": "subagent"
         },
         "parent": {
-          "$ref": "#/$defs/ItemRef"
+          "$ref": "#/$defs/ItemRef",
+          "description": "The item that started it. Absent when the server cannot tell which item did."
         },
         "agentId": {
-          "type": "string"
+          "type": "string",
+          "description": "The id the harness tells the subagent by, within the session that started it."
         }
       },
-      "required": ["kind", "parent", "agentId"]
+      "required": ["kind", "agentId"]
     },
     "LineageFork": {
       "type": "object",
@@ -458,7 +459,7 @@ export const CONTRACT_SCHEMA_TEXT: string = String.raw`{
         },
         "nativeId": {
           "type": "string",
-          "description": "The id the harness itself uses for the session."
+          "description": "The id the harness itself uses for this session. For a subagent that is its own id, the one in lineage.agentId, not the id of the session that started it."
         },
         "title": {
           "$ref": "#/$defs/SessionTitle"
@@ -2715,4 +2716,4 @@ export const CONTRACT_SCHEMA_TEXT: string = String.raw`{
 `;
 
 /** What `ae schema --digest` prints: the sha256 of the schema file. */
-export const CONTRACT_DIGEST = 'sha256:748fec11edc0d1fc741343374d5ab61f62a45a4fa0350ad0cba76243d4535f9b';
+export const CONTRACT_DIGEST = 'sha256:0cdc0db29dd26c000f32bcb4cd9516a673d6ad508e02a071620648aa62d7b38e';

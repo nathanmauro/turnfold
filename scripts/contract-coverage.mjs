@@ -15,6 +15,10 @@ import { fileURLToPath } from 'node:url';
  * nothing visited is a shape the schema promises and no test has seen the code keep. It may
  * stay only if the schema marks it `x-agentic-stability: experimental`, which also keeps it
  * out of the freeze; then a golden vector must show what it looks like.
+ *
+ * The mark is held to its word in the other direction too. Experimental means no server
+ * implements the shape yet, so one that a server or `ae --json` wrote in any test is a
+ * shape clients are already being sent, unpromised: drop the mark or stop writing it.
  */
 
 const HERE = fileURLToPath(new URL('.', import.meta.url));
@@ -24,16 +28,19 @@ export const COVERAGE_DIR = join(HERE, '../node_modules/.cache/agentic-contract-
 const SCHEMA_FILE = join(HERE, '../contract/agentic-1.schema.json');
 const VECTOR_FILE = join(HERE, '../contract/vectors/validate.json');
 
-function visitedNames() {
-  const names = new Set();
+/** What the test processes saw: every name validated, and the ones a server wrote. */
+function seenNames() {
+  const visited = new Set();
+  const served = new Set();
 
   for (const file of readdirSync(COVERAGE_DIR)) {
-    for (const name of JSON.parse(readFileSync(join(COVERAGE_DIR, file), 'utf8'))) {
-      names.add(name);
-    }
+    const seen = JSON.parse(readFileSync(join(COVERAGE_DIR, file), 'utf8'));
+
+    seen.visited.forEach((name) => visited.add(name));
+    seen.served.forEach((name) => served.add(name));
   }
 
-  return names;
+  return { visited, served };
 }
 
 /** Definitions a golden vector shows a conforming value of, by the validator that ships. */
@@ -60,8 +67,9 @@ async function shownByVectors() {
 /**
  * What is unaccounted for. `unproduced`: stable definitions no test saw real code produce.
  * `unshown`: experimental definitions no golden vector shows a conforming value of.
+ * `served`: experimental definitions a server wrote all the same.
  */
-export function coverageGaps(schema, visited, shown) {
+export function coverageGaps(schema, visited, shown, served = new Set()) {
   const names = Object.keys(schema.$defs);
   const isExperimental = (name) => schema.$defs[name]['x-agentic-stability'] === 'experimental';
 
@@ -70,23 +78,24 @@ export function coverageGaps(schema, visited, shown) {
     experimental: names.filter(isExperimental).length,
     unproduced: names.filter((name) => !isExperimental(name) && !visited.has(name)),
     unshown: names.filter((name) => isExperimental(name) && !shown.has(name)),
+    served: names.filter((name) => isExperimental(name) && served.has(name)),
   };
 }
 
 async function check() {
   const schema = JSON.parse(readFileSync(SCHEMA_FILE, 'utf8'));
 
-  let visited;
+  let seen;
 
   try {
-    visited = visitedNames();
+    seen = seenNames();
   } catch {
     console.error('contract coverage: no test run has recorded anything; run pnpm test');
 
     return 1;
   }
 
-  const gaps = coverageGaps(schema, visited, await shownByVectors());
+  const gaps = coverageGaps(schema, seen.visited, await shownByVectors(), seen.served);
 
   for (const name of gaps.unproduced) {
     console.error(
@@ -102,12 +111,21 @@ async function check() {
     );
   }
 
-  const failed = gaps.unproduced.length + gaps.unshown.length > 0;
+  for (const name of gaps.served) {
+    console.error(
+      `contract coverage: ${name} is marked experimental and a server wrote one. The mark ` +
+        'says no server implements it yet: drop the mark, or stop writing the shape.'
+    );
+  }
+
+  const failed = gaps.unproduced.length + gaps.unshown.length + gaps.served.length > 0;
+  const kept = gaps.served.length > 0 ? 'not all' : 'all';
 
   console.error(
     `contract coverage: ${gaps.total} definitions, ${gaps.total - gaps.experimental} stable ` +
-      `and ${failed ? 'not all' : 'all'} produced by real code, ${gaps.experimental} ` +
-      `experimental and ${failed ? 'not all' : 'all'} shown by a vector`
+      `and ${gaps.unproduced.length > 0 ? 'not all' : 'all'} produced by real code, ` +
+      `${gaps.experimental} experimental, ${gaps.unshown.length > 0 ? 'not all' : 'all'} ` +
+      `shown by a vector and ${kept} kept off the wire`
   );
 
   return failed ? 1 : 0;

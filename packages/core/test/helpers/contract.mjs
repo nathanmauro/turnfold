@@ -16,6 +16,12 @@ import {
 /** Names of the definitions that validated something, for the coverage gate. */
 export const visited = new Set();
 
+/**
+ * The ones among them that a server or `ae --json` wrote. A shape marked experimental is
+ * one no server implements yet, so none may turn up here.
+ */
+export const served = new Set();
+
 // Test files run in separate processes, so each leaves what it visited where the gate
 // (`scripts/contract-coverage.mjs`) can add them up. Only values real code produced come
 // through here: a hand-written value proves nothing about the code.
@@ -24,14 +30,18 @@ const coverageDir = process.env['AGENTIC_CONTRACT_COVERAGE'];
 if (coverageDir) {
   process.on('exit', () => {
     mkdirSync(coverageDir, { recursive: true });
-    writeFileSync(join(coverageDir, `${process.pid}.json`), JSON.stringify([...visited].sort()));
+    const seen = { visited: [...visited].sort(), served: [...served].sort() };
+
+    writeFileSync(join(coverageDir, `${process.pid}.json`), JSON.stringify(seen));
   });
 }
 
-export function assertConforms(def, value, what = def) {
-  const issues = checkContract(def, value, { strict: true, onVisit: (name) => visited.add(name) });
+export function assertConforms(def, value, what = def, into = []) {
+  const sets = [visited, ...into];
+  const onVisit = (name) => sets.forEach((set) => set.add(name));
+  const issues = checkContract(def, value, { strict: true, onVisit });
 
-  visited.add(def);
+  onVisit(def);
 
   assert.equal(
     issues.length,
@@ -42,10 +52,12 @@ export function assertConforms(def, value, what = def) {
 
 /** One response line. With the method of its request, its result is checked too. */
 export function assertResponse(response, method) {
-  assertConforms('Response', response, 'a response line');
+  assertConforms('Response', response, 'a response line', [served]);
 
   if (response.ok && method !== undefined && Object.hasOwn(CONTRACT_METHODS, method)) {
-    assertConforms(CONTRACT_METHODS[method].result, response.result, `the result of ${method}`);
+    const result = CONTRACT_METHODS[method].result;
+
+    assertConforms(result, response.result, `the result of ${method}`, [served]);
   }
 }
 
@@ -56,7 +68,7 @@ export function assertDocument(verb, text) {
 
   assert.equal(schema, 'agentic/1', `ae ${verb} --json names its schema`);
   assert.ok(Object.hasOwn(CONTRACT_DOCUMENTS, verb), `the contract lists a document for ${verb}`);
-  assertConforms(CONTRACT_DOCUMENTS[verb], body, `ae ${verb} --json`);
+  assertConforms(CONTRACT_DOCUMENTS[verb], body, `ae ${verb} --json`, [served]);
 
   return document;
 }

@@ -260,7 +260,11 @@ export function buildTurnFact(state: ClaudeFoldState, idx: number): TurnFact {
 
 export function buildSessionFact(state: ClaudeFoldState): SessionFact {
   const uri = defaultSessionUri(state);
-  const nativeId = state.sessionId ?? 'unknown';
+  const isSubagent = state.isSubagentFile && state.agentId !== null && state.agentId !== '';
+
+  // A subagent's lines carry the id of the session that started it. Its own id, the one the
+  // harness tells it from that session by, is the agent id.
+  const nativeId = isSubagent && state.agentId ? state.agentId : (state.sessionId ?? 'unknown');
   let activeTurnCount = 0;
 
   for (const t of state.turns) {
@@ -269,18 +273,13 @@ export function buildSessionFact(state: ClaudeFoldState): SessionFact {
     }
   }
 
+  // No message said what it used: that is "not reported", which a row of zeros would hide.
+  const reportsUsage = state.openUsage.size > 0 || typeof state.costUsd === 'number';
+
+  // Which item started a subagent is not in its own transcript. Whoever folds the session
+  // that started it knows, and adds `parent` (`withSubagentParent`).
   const lineage: Lineage =
-    state.isSubagentFile && state.agentId
-      ? {
-          kind: 'subagent',
-          parent: {
-            session: makeSessionUri('claude', isValidNativeId(nativeId) ? nativeId : 'unknown'),
-            turnId: 'unknown',
-            itemId: state.agentId,
-          },
-          agentId: state.agentId,
-        }
-      : { kind: 'root' };
+    isSubagent && state.agentId ? { kind: 'subagent', agentId: state.agentId } : { kind: 'root' };
 
   return {
     uri,
@@ -293,7 +292,7 @@ export function buildSessionFact(state: ClaudeFoldState): SessionFact {
     lineage,
     startedAtMs: state.startedAtMs,
     lastActivityAtMs: state.lastActivityAtMs,
-    usage: sumUsage(state.openUsage.values(), state.costUsd),
+    ...(reportsUsage ? { usage: sumUsage(state.openUsage.values(), state.costUsd) } : {}),
     turnCount: state.turns.length,
     activeTurnCount,
   };

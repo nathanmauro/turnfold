@@ -69,6 +69,28 @@ export interface SessionListItem {
   readonly sourcePath: string | null;
 }
 
+/**
+ * `session` with the item that started it, when `startedIn` holds that item. A subagent's
+ * own transcript does not say which tool call started it; the transcript of the session
+ * that made the call does, once the call has come back naming the agent.
+ */
+export function withSubagentParent(
+  session: SessionFact,
+  startedIn: readonly TurnItemFact[]
+): SessionFact {
+  const { lineage } = session;
+
+  if (lineage.kind !== 'subagent' || lineage.parent) {
+    return session;
+  }
+
+  const call = startedIn.find(
+    (item) => item.kind === 'subagent' && item.agentId === lineage.agentId
+  );
+
+  return call ? { ...session, lineage: { ...lineage, parent: call.ref } } : session;
+}
+
 export interface LoadedSubagent {
   readonly agentId: string;
   readonly sourcePath: string;
@@ -650,7 +672,7 @@ export class ClaudeTranscriptAdapter {
         subagents.push({
           agentId: sub.agentId,
           sourcePath: sub.path,
-          session: subMat.session,
+          session: withSubagentParent(subMat.session, items),
           turns: subMat.turns,
           items: subItems,
           commands: subCommands,

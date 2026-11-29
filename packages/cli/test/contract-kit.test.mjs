@@ -268,9 +268,16 @@ test('the coverage gate: a stable shape must be produced, an experimental one sh
 
   assert.deepEqual(gaps(withoutOne, names).unproduced, ['ExecuteFailed']);
   assert.deepEqual(gaps(names, []).unshown, experimental);
+
+  // The mark says no server implements the shape. One that a server wrote breaks its word.
+  const served = (written) =>
+    coverageGaps(CONTRACT_SCHEMA, new Set(names), new Set(names), new Set(written)).served;
+
+  assert.deepEqual(served(stable), []);
+  assert.deepEqual(served([...stable, 'OpSend']), ['OpSend']);
 });
 
-test('reading a response this build fully knows changes only what the contract does not promise', () => {
+test('reading a response this build fully knows changes nothing: no server writes an unpromised union member', () => {
   const cuts = new Set();
 
   for (const { response, method } of recordedExchanges()) {
@@ -283,8 +290,10 @@ test('reading a response this build fully knows changes only what the contract d
     assert.deepEqual(checkContract('Response', read), []);
   }
 
-  // The one unpromised shape the server produces today: a subagent's lineage keeps its kind.
-  assert.deepEqual([...cuts], ['kind=subagent']);
+  // A reader cuts an unpromised union member down to its kind. Nothing recorded from the
+  // binary is one (the coverage gate holds experimental shapes off the wire), so nothing
+  // is cut. The vectors show the cut itself.
+  assert.deepEqual([...cuts], []);
 });
 
 test('grease adds what the schema lacks, and a reader never sees it', () => {

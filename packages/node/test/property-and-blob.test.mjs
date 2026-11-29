@@ -356,3 +356,91 @@ test('Real-transcript integration & conservation invariant on ~/.claude/projects
   assert.equal(foundSpillover, true, 'Expected real tool-results spillover resolved via BlobStore');
   assert.equal(foundSubagent, true, 'Expected real subagent JSONL loaded');
 });
+
+test('a subagent session has its own id, and names the item that started it once that is known', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'agentic-subagent-'));
+
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const sid = 'sess-parent-1';
+  const row = (fields) => JSON.stringify({ sessionId: sid, cwd: '/tmp/work', ...fields });
+
+  const main = [
+    row({
+      type: 'user',
+      uuid: 'u1',
+      parentUuid: null,
+      isSidechain: false,
+      timestamp: '2026-11-25T12:00:00.000Z',
+      message: { role: 'user', content: 'Look into it' },
+    }),
+    row({
+      type: 'assistant',
+      uuid: 'a1',
+      parentUuid: 'u1',
+      isSidechain: false,
+      timestamp: '2026-11-25T12:00:01.000Z',
+      message: {
+        id: 'm1',
+        role: 'assistant',
+        content: [
+          { type: 'tool_use', id: 'toolu_task', name: 'Agent', input: { description: 'Dig' } },
+        ],
+      },
+    }),
+    row({
+      type: 'user',
+      uuid: 'tr1',
+      parentUuid: 'a1',
+      isSidechain: false,
+      timestamp: '2026-11-25T12:00:09.000Z',
+      toolUseResult: { agentId: 'ag1' },
+      message: {
+        role: 'user',
+        content: [{ type: 'tool_result', tool_use_id: 'toolu_task', content: 'done' }],
+      },
+    }),
+  ];
+
+  const subagent = (agentId) =>
+    row({
+      type: 'user',
+      uuid: `${agentId}-u1`,
+      parentUuid: null,
+      isSidechain: true,
+      agentId,
+      timestamp: '2026-11-25T12:00:02.000Z',
+      message: { role: 'user', content: 'Dig' },
+    });
+
+  const mainPath = join(dir, `${sid}.jsonl`);
+
+  writeFileSync(mainPath, `${main.join('\n')}\n`);
+  mkdirSync(join(dir, sid, 'subagents'), { recursive: true });
+  writeFileSync(join(dir, sid, 'subagents', 'agent-ag1.jsonl'), `${subagent('ag1')}\n`);
+  // Still running: no call in the session's transcript has come back naming it.
+  writeFileSync(join(dir, sid, 'subagents', 'agent-ag2.jsonl'), `${subagent('ag2')}\n`);
+
+  const loaded = new ClaudeTranscriptAdapter().loadSession(mainPath, { includeSubagents: true });
+  const byAgent = new Map(loaded.subagents.map((sub) => [sub.agentId, sub.session]));
+  const rootUri = makeSessionUri('claude', sid);
+
+  assert.equal(loaded.session.nativeId, sid);
+  assert.deepEqual(loaded.session.lineage, { kind: 'root' });
+
+  // Not the session it runs in: two sessions of one harness never share a nativeId.
+  assert.equal(byAgent.get('ag1').nativeId, 'ag1');
+  assert.equal(byAgent.get('ag1').uri, makeSessionUri('claude', sid, 'ag1'));
+
+  assert.deepEqual(byAgent.get('ag1').lineage, {
+    kind: 'subagent',
+    agentId: 'ag1',
+    parent: { session: rootUri, turnId: 'u1', itemId: 'toolu_task' },
+  });
+
+  // Not known is left out. It is never a made-up item.
+  assert.deepEqual(byAgent.get('ag2').lineage, { kind: 'subagent', agentId: 'ag2' });
+
+  // No message said what it used, so the row does not say "zero".
+  assert.equal(Object.hasOwn(byAgent.get('ag1'), 'usage'), false);
+});

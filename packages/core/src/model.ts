@@ -23,7 +23,13 @@ export type Evidence = 'native' | 'hook' | 'lsof' | 'argv' | 'parsed' | 'inferre
 
 export type Lineage =
   | { readonly kind: 'root' }
-  | { readonly kind: 'subagent'; readonly parent: ItemRef; readonly agentId: string }
+  | {
+      readonly kind: 'subagent';
+      /** The harness's id for the subagent, within the session that started it. */
+      readonly agentId: string;
+      /** The item that started it. Absent when no transcript read so far says which. */
+      readonly parent?: ItemRef;
+    }
   | {
       readonly kind: 'fork';
       readonly of: SessionUri;

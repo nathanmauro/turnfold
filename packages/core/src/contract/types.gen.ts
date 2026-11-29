@@ -110,10 +110,12 @@ export type LineageRoot = {
   readonly kind: 'root';
 };
 
-/** A session started by a tool call in another session. */
+/** A session that another session started and that runs inside it. */
 export type LineageSubagent = {
   readonly kind: 'subagent';
-  readonly parent: ItemRef;
+  /** The item that started it. Absent when the server cannot tell which item did. */
+  readonly parent?: ItemRef;
+  /** The id the harness tells the subagent by, within the session that started it. */
   readonly agentId: string;
 };
 
@@ -167,7 +169,10 @@ export type SessionTitle = {
 export type SessionFact = {
   readonly uri: SessionUri;
   readonly harness: Harness;
-  /** The id the harness itself uses for the session. */
+  /**
+   * The id the harness itself uses for this session. For a subagent that is its own id, the one in
+   * lineage.agentId, not the id of the session that started it.
+   */
   readonly nativeId: string;
   readonly title: SessionTitle;
   readonly cwd: string | null;

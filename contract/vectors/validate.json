@@ -371,6 +371,9 @@
     },
 
     {"name": "a subagent's lineage names the item that spawned it", "def": "Lineage", "value": {"kind": "subagent", "parent": {"session": "agent://claude/sess-cli-test-001", "turnId": "u1", "itemId": "toolu_task"}, "agentId": "sub1"}, "tolerant": true, "strict": true},
+    {"name": "a subagent whose starting item is not known says so by leaving it out", "def": "Lineage", "value": {"kind": "subagent", "agentId": "sub1"}, "tolerant": true, "strict": true},
+    {"name": "a subagent always has its own id", "def": "Lineage", "value": {"kind": "subagent", "parent": {"session": "agent://claude/sess-cli-test-001", "turnId": "u1", "itemId": "toolu_task"}}, "tolerant": false, "strict": false, "at": "/agentId"},
+    {"name": "a subagent's lineage is promised, so what is inside it is checked", "def": "Lineage", "value": {"kind": "subagent", "agentId": 7}, "tolerant": false, "strict": false, "at": "/agentId"},
     {"name": "a fork names the session it left", "def": "Lineage", "value": {"kind": "fork", "of": "agent://claude/sess-cli-test-001", "inheritedThroughItemId": "a2"}, "tolerant": true, "strict": true},
     {"name": "a continuation says why and how it is known", "def": "Lineage", "value": {"kind": "continuation", "of": "agent://claude/sess-cli-test-001", "cause": "clear", "evidence": "hook"}, "tolerant": true, "strict": true},
     {"name": "a command waiting for a person", "def": "CommandPhase", "value": {"phase": "awaiting_approval"}, "tolerant": true, "strict": true},
