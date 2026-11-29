@@ -9,9 +9,10 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { checkContract, readContract, stripGrease } from '../../core/dist/contract/index.js';
 import { resolveInfraActions } from '../../core/dist/index.js';
-import { createAuthority, sealActions } from '../../node/dist/index.js';
+import { InfraProviderError, createAuthority, sealActions } from '../../node/dist/index.js';
 import { fakeProvider, readLive, writeSpec } from '../../node/test/helpers/fake-provider.mjs';
 import { runCli, serve } from '../dist/cli.js';
+import { repeatedMemberName } from '../dist/serve.js';
 import { createFixtureRoot } from './helpers/fixture-root.mjs';
 import { AE_BIN, inProcess, makeRef } from './helpers/serve-client.mjs';
 
@@ -308,6 +309,87 @@ test('a line is framed one way: what is skipped, what is a request, what ends th
   }
 });
 
+/** Writes `text` to a fresh server, ends its input, and gives back every byte it wrote. */
+async function rawExchange(text, options = {}) {
+  const input = new PassThrough();
+  const output = new PassThrough();
+  const chunks = [];
+
+  output.on('data', (chunk) => chunks.push(chunk));
+
+  const server = serve({ input, output, roots: [], ...options });
+
+  input.end(text);
+  await server.done;
+
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+test('a line means the same to every parser, or it is not a request', async () => {
+  // JSON.parse keeps the last of two members with one name; another parser keeps the first
+  // or refuses the line. Either way the line is not a request, at any depth and however the
+  // name is spelled.
+  const ends = [
+    ['an id twice', '{"id":1,"method":"hello","id":2}'],
+    ['a name twice deep in the params', '{"id":1,"method":"hello","params":{"x":[{"a":1,"a":2}]}}'],
+    ['one name spelled two ways', '{"id":1,"method":"hello","params":{"a":1,"\\u0061":2}}'],
+    // Echoed, the id would come back as U+FFFD: another id.
+    ['an id that is a surrogate standing alone', '{"id":"\\ud800","method":"hello"}'],
+    ['an id that ends in half a pair', '{"id":"a\\udc00","method":"hello"}'],
+  ];
+
+  for (const [what, line] of ends) {
+    const lines = (await rawExchange(`${line}\n`))
+      .trim()
+      .split('\n')
+      .map((l) => JSON.parse(l));
+
+    assert.equal(lines.length, 1, what);
+    assert.deepEqual([lines[0].id, lines[0].error.code], [null, 'invalid_request'], what);
+  }
+
+  // One name in two objects is two members, a name inside a string is text, and a pair of
+  // surrogates is one character: each line below is a request.
+  const requests = [
+    '{"id":1,"method":"nope","params":{"a":{"x":1},"b":{"x":1},"c":[{"x":1},{"x":2}]}}',
+    '{"id":2,"method":"nope","params":{"s":"\\"s\\":1,\\"s\\":2","t":"{\\"id\\":0}"}}',
+    '{"id":"\\ud83d\\ude00","method":"hello"}',
+  ];
+
+  const answered = (await rawExchange(`${requests.join('\n')}\n`)).trim().split('\n');
+
+  assert.deepEqual(
+    answered.map((line) => JSON.parse(line).id),
+    [1, 2, '\u{1f600}']
+  );
+
+  // An integer id goes back as a minus sign and digits, never a fraction or an exponent.
+  const spelled = [
+    ['-0', '0'],
+    ['-5', '-5'],
+    ['7.0', '7'],
+    ['1e1', '10'],
+    ['-9007199254740991', '-9007199254740991'],
+  ];
+
+  for (const [sent, written] of spelled) {
+    const text = await rawExchange(`{"id":${sent},"method":"hello"}\n`);
+
+    assert.match(text, new RegExp(`^\\{"schema":"agentic/1","id":${written},"ok":true,`), sent);
+  }
+});
+
+test('the scan for a repeated name takes a deep line, a wide one and escaped quotes', () => {
+  const deep = `${'['.repeat(50_000)}${']'.repeat(50_000)}`;
+  const wide = `{${Array.from({ length: 50_000 }, (_, index) => `"k${index}":${index}`).join(',')}}`;
+
+  assert.equal(repeatedMemberName(deep), undefined);
+  assert.equal(repeatedMemberName(wide), undefined);
+  assert.equal(repeatedMemberName(`${wide.slice(0, -1)},"k49999":0}`), 'k49999');
+  assert.equal(repeatedMemberName('{"a":"\\\\","a":1}'), 'a');
+  assert.equal(repeatedMemberName('[{"a":1},{"a":1}]'), undefined);
+});
+
 // Room for what a stack offers next, sealed refs and all, and for nothing as long as a plan.
 const NARROW_BYTES = 4096;
 
@@ -462,6 +544,71 @@ test('a request with anything unknown in it, at any depth, never reaches the aut
   // The ref with nothing added is fine, so it was the additions that were refused.
   assert.equal((await client.execute(good)).outcome, 'done');
   assert.equal(world.executed, 1);
+});
+
+// Any control character, or a bidi control: what could move a cursor or turn text around.
+const SHOWN_LINE_UNSAFE = /[\u0000-\u001f\u007f-\u009f؜‎‏‪-‮⁦-⁩]/;
+// The same, but a line feed and a tab are kept in text of more than one line.
+const SHOWN_TEXT_UNSAFE = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f؜‎‏‪-‮⁦-⁩]/;
+
+test('text a person decides on cannot carry terminal controls, whatever the spec said', async (t) => {
+  // A carriage return and an erase-line rewrite the line above; U+202E turns text around.
+  const evil = 'x\r\u001b[2Kgone‮';
+  const world = await makeWorld(t, { [evil]: '1' }, { failOn: evil });
+  const plan = world.provider.plan;
+
+  world.provider.plan = async (...args) => {
+    const planned = await plan(...args);
+    const changes = planned.changes.map((change) => ({ ...change, summary: `adds ${evil}` }));
+
+    return { ...planned, changes };
+  };
+
+  const client = inProcess(serve, { authority: world.authority, allow: ['infra_apply'] });
+
+  const assertShown = (value, what) => {
+    assert.doesNotMatch(value, SHOWN_TEXT_UNSAFE, what);
+    assert.match(value, /xgone/, `${what} keeps the text around the controls`);
+  };
+
+  const planned = await client.execute(makeRef({ op: 'infra_plan' }));
+  const [change] = planned.data.changes;
+
+  assert.equal(change.address, 'file.xgone');
+  assert.equal(change.summary, 'adds xgone');
+
+  for (const action of planned.actions) {
+    assert.doesNotMatch(action.label, SHOWN_LINE_UNSAFE, action.id);
+  }
+
+  const apply = makeRef({ op: 'infra_apply', planHash: planned.data.planHash });
+  const asked = await client.execute(apply);
+
+  assert.equal(asked.data.changes[0].address, 'file.xgone');
+
+  // The provider's own log of the failure quotes the address as it was.
+  const failed = await client.execute({ ...apply, confirmToken: asked.confirmToken });
+
+  assert.equal(failed.outcome, 'failed');
+  assertShown(failed.detail, 'a failed apply');
+
+  const { status } = await client.call('infra.status', { stack: 'demo' });
+  const [revision] = status.revisions;
+
+  assert.equal(revision.changes[0].address, 'file.xgone');
+  assert.equal(revision.changes[0].summary, 'adds xgone');
+  assertShown(revision.detail, 'a revision');
+
+  // A provider that cannot plan is quoted in a refusal.
+  world.provider.plan = async () => {
+    throw new InfraProviderError(`no plan for ${evil}\nsecond line`);
+  };
+
+  const refused = await client.execute(makeRef({ op: 'infra_plan' }));
+
+  assert.equal(refused.reason, 'plan_failed');
+  assertShown(refused.detail, 'a refusal');
+  assert.match(refused.detail, /\nsecond line$/, 'a line feed is kept in text of many lines');
 });
 
 test('a client that never builds a ref: it sends back the one an action carried', async (t) => {

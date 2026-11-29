@@ -16,6 +16,8 @@ import {
   type Op,
   isOpKind,
   isValidStackId,
+  sanitizeDisplayLine,
+  sanitizeDisplayText,
 } from '@agentic-sdk/core';
 import {
   type ConfirmBinding,
@@ -168,24 +170,43 @@ export function processStartTime(pid: number): string | null {
   }
 }
 
-/** A refusal. One that shows a plan also names it, so the name survives if the plan is cut. */
+/**
+ * A refusal. One that shows a plan also names it, so the name survives if the plan is cut.
+ * Its detail can quote a provider, and a provider's words never reach a terminal as controls.
+ */
 function refuse(reason: Refusal['reason'], detail?: string, data?: ExecuteData): Refusal {
   return {
     outcome: 'refused',
     reason,
-    ...(detail === undefined ? {} : { detail }),
+    ...(detail === undefined ? {} : { detail: sanitizeDisplayText(detail) }),
     ...(data?.kind === 'infra_plan' ? { planHash: data.planHash } : {}),
     ...(data === undefined ? {} : { data }),
   };
+}
+
+/**
+ * A change as a person is shown it. Address and summary come from the provider, which takes
+ * them from the spec, so a `\r` or a cursor move in one could rewrite the line a person reads
+ * before confirming. The plan hash is of the provider's own changes, not of these. A change
+ * read back from the ledger goes through here too: one recorded before this was is not clean.
+ */
+function shownChange(change: InfraPlanChange): InfraPlanChange {
+  const address = sanitizeDisplayLine(change.address);
+
+  return change.summary === undefined
+    ? { ...change, address }
+    : { ...change, address, summary: sanitizeDisplayLine(change.summary) };
 }
 
 function toArtifactChange(change: InfraChange): InfraPlanChange {
   const isReplace = change.actions.includes('create') && change.actions.includes('delete');
   const action = isReplace ? 'replace' : change.actions[0];
 
-  return change.summary === undefined
-    ? { address: change.address, action }
-    : { address: change.address, action, summary: change.summary };
+  return shownChange(
+    change.summary === undefined
+      ? { address: change.address, action }
+      : { address: change.address, action, summary: change.summary }
+  );
 }
 
 function summarize(changes: readonly InfraChange[]): InfraPlanArtifact['summary'] {
@@ -388,7 +409,7 @@ export function createAuthority(opts: AuthorityOptions = {}): Authority {
 
     const irreversible = plan.changes
       .filter((change) => change.actions.includes('delete'))
-      .map((change) => change.address);
+      .map((change) => sanitizeDisplayLine(change.address));
 
     const hasPriorRevision = ledger.entries().length > 0;
 
@@ -764,7 +785,7 @@ export function createAuthority(opts: AuthorityOptions = {}): Authority {
           outcome: 'failed',
           reason: 'apply_failed',
           receipt,
-          detail: applied.log.slice(-4000),
+          detail: sanitizeDisplayText(applied.log.slice(-4000)),
         };
       }
 
@@ -937,9 +958,10 @@ function revisionView(entry: LedgerEntry, head: HeadStatus | null): InfraRevisio
     ...(outcome ? { finishedAtMs: outcome.finishedAtMs } : {}),
     ...(intent.targetRevision === undefined ? {} : { targetRevision: intent.targetRevision }),
     summary: intent.summary,
-    changes: intent.changes,
+    changes: intent.changes.map(shownChange),
     ...(outcome?.interrupted ? { interrupted: true } : {}),
-    ...(outcome?.detail === undefined ? {} : { detail: outcome.detail }),
+    // The ledger keeps the provider's log as it was; what is shown of it is cleaned here.
+    ...(outcome?.detail === undefined ? {} : { detail: sanitizeDisplayText(outcome.detail) }),
     ...(intent.origin ? { surface: intent.origin.surface } : {}),
   };
 }

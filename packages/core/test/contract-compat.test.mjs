@@ -587,6 +587,13 @@ test('a break does not pass the gate, whichever kind it is', () => {
       /PhaseAwaitingApproval\/properties\/phase is frozen: a union matches this member by/,
     ],
     [
+      'a description put beside the name of a union member',
+      (defs) => {
+        defs.InvokeTarget.oneOf[2].description = 'A stack, or anything shaped like one.';
+      },
+      /InvokeTarget\/oneOf\/2\/description is frozen: it was absent/,
+    ],
+    [
       'an experimental member of a promised union that is no longer an object',
       (defs) => {
         defs.PhaseAwaitingApproval.type = 'string';
@@ -603,4 +610,40 @@ test('a break does not pass the gate, whichever kind it is', () => {
       `${what}: ${issues.join(' | ') || 'passed the gate'}`
     );
   }
+});
+
+test('a new property in what a ref asks for is a break until a review lets it in', () => {
+  // A client that drops what it does not know would send the ref without it: another request.
+  const additions = [
+    ['/$defs/OpInfraApply/properties/force', (defs) => (defs.OpInfraApply.properties.force = {})],
+    ['/$defs/ActionRef/properties/scope', (defs) => (defs.ActionRef.properties.scope = {})],
+    ['/$defs/TargetStack/properties/region', (defs) => (defs.TargetStack.properties.region = {})],
+  ];
+
+  for (const [at, edit] of additions) {
+    const copy = structuredClone(latest.schema);
+
+    copy['x-agentic'].revision += 1;
+    edit(copy.$defs);
+
+    const issues = compatIssues(latest.schema, copy).map(
+      (issue) => `${issue.path} ${issue.message}`
+    );
+
+    assert.ok(
+      issues.some((issue) => issue.startsWith(`${at} is new in what a ref asks for`)),
+      `${at}: ${issues.join(' | ') || 'passed the gate'}`
+    );
+
+    // Once a review has said it is for display, it is an addition like any other.
+    assert.deepEqual(compatIssues(latest.schema, copy, { refAdditions: new Set([at]) }), [], at);
+  }
+
+  // A shape that was never promised is free to change, its properties included.
+  const copy = structuredClone(latest.schema);
+
+  copy['x-agentic'].revision += 1;
+  copy.$defs.OpSend.properties.urgent = {};
+
+  assert.deepEqual(compatIssues(latest.schema, copy), []);
 });

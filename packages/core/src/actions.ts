@@ -10,7 +10,7 @@ import type {
   SlotUri,
   StackUri,
 } from './model.js';
-import { redactForEgress, sanitizeDisplayText } from './sanitize.js';
+import { redactForEgress, sanitizeDisplayLine, sanitizeDisplayText } from './sanitize.js';
 import { makeStackUri } from './uri.js';
 import type { CommandView, OutputView } from './view.js';
 import type { InfraStackStatus } from './wire.js';
@@ -489,8 +489,12 @@ export function safetyOf(effect: ActionEffect): Safety {
   }
 }
 
+/**
+ * Every action a surface is handed passes here. A label is shown as it is, on one line, so it
+ * carries no control character whatever went into it.
+ */
 function withSafety(draft: ActionDraft): ActionDescriptor {
-  return { ...draft, safety: safetyOf(draft.effect) };
+  return { ...draft, label: sanitizeDisplayLine(draft.label), safety: safetyOf(draft.effect) };
 }
 
 export interface ActionCapabilitySnapshot {

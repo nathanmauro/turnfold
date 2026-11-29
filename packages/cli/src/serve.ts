@@ -166,6 +166,76 @@ function isWireId(value: unknown): value is WireId {
   return checkContract('WireId', value, { strict: true }).length === 0;
 }
 
+// A surrogate with no partner. Without the u flag a pattern sees UTF-16 code units.
+const LONE_SURROGATE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
+
+/**
+ * The first member name that occurs twice in one object of `text`, at any depth, or
+ * undefined. `text` has already parsed as JSON, which keeps the last of two such members:
+ * another parser keeps the first or refuses the line, so the line means nothing for certain.
+ *
+ * One pass over the text. A name is compared as the string it decodes to ("a" and "\u0061"
+ * are one name), and only a name with an escape in it is decoded.
+ */
+export function repeatedMemberName(text: string): string | undefined {
+  // One entry per open container: the names seen so far in an object, null for an array.
+  const open: Array<Set<string> | null> = [];
+  let expectName = false;
+  let at = 0;
+
+  while (at < text.length) {
+    const code = text.charCodeAt(at);
+
+    if (code === 0x22) {
+      const start = at;
+      let escaped = false;
+
+      at += 1;
+
+      while (text.charCodeAt(at) !== 0x22) {
+        escaped ||= text.charCodeAt(at) === 0x5c;
+        at += text.charCodeAt(at) === 0x5c ? 2 : 1;
+      }
+
+      at += 1;
+
+      const names = open.at(-1);
+
+      if (expectName && names) {
+        const name = escaped
+          ? (JSON.parse(text.slice(start, at)) as string)
+          : text.slice(start + 1, at - 1);
+
+        if (names.has(name)) {
+          return name;
+        }
+
+        names.add(name);
+        expectName = false;
+      }
+
+      continue;
+    }
+
+    if (code === 0x7b) {
+      open.push(new Set());
+      expectName = true;
+    } else if (code === 0x5b) {
+      open.push(null);
+      expectName = false;
+    } else if (code === 0x7d || code === 0x5d) {
+      open.pop();
+      expectName = false;
+    } else if (code === 0x2c) {
+      expectName = Boolean(open.at(-1));
+    }
+
+    at += 1;
+  }
+
+  return undefined;
+}
+
 /** The params of `method`, held to the published schema with every object closed. */
 function checkParams(method: string, raw: unknown): Params {
   const params = raw === undefined ? {} : raw;
@@ -682,12 +752,23 @@ export function serve(opts: ServeOptions): ServeHandle {
         readonly extra: string | undefined;
       }
     | { readonly fault: WireErrorCode; readonly message: string } => {
+    let text: string;
     let parsed: unknown;
 
     try {
-      parsed = JSON.parse(decoder.decode(line));
+      text = decoder.decode(line);
+      parsed = JSON.parse(text);
     } catch {
       return { fault: 'parse_error', message: 'the line is not UTF-8 JSON' };
+    }
+
+    const repeated = repeatedMemberName(text);
+
+    if (repeated !== undefined) {
+      return {
+        fault: 'invalid_request',
+        message: `the member name ${JSON.stringify(repeated.slice(0, 64))} occurs twice in one object`,
+      };
     }
 
     if (!isPlainObject(parsed)) {
@@ -705,6 +786,11 @@ export function serve(opts: ServeOptions): ServeHandle {
         fault: 'invalid_request',
         message: 'id must be a string of 1 to 128 characters or a safe integer',
       };
+    }
+
+    // Echoed, such an id would come back as another string: every line is well-formed.
+    if (typeof id === 'string' && LONE_SURROGATE.test(id)) {
+      return { fault: 'invalid_request', message: 'a string id must be well-formed Unicode' };
     }
 
     const extra = Object.keys(parsed).find((key) => !ENVELOPE_KEYS.has(key));

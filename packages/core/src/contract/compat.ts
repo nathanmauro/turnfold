@@ -42,7 +42,25 @@ import {
  * Key order is not content. Two nodes that differ only in it are the same here, though the
  * file is not: one revision is one file, byte for byte, and `sameRevisionIssues` holds a
  * schema to that.
+ *
+ * One addition needs more than the shape to judge. No later revision may add to a ref a
+ * property that changes what the ref asks for (rule 10), since a client that drops what it
+ * does not know would then send another request. A new property anywhere under `ActionRef`,
+ * an `Op*` or a `Target*` definition is therefore a break until a review has said it is a
+ * display field and put its pointer in `REVIEWED_REF_ADDITIONS`.
  */
+
+/**
+ * Properties added to a ref's shapes after they were frozen, each a JSON Pointer such as
+ * `/$defs/OpInfraApply/properties/note`, that a review found change nothing about what a ref
+ * asks for. Empty: nothing has been added.
+ */
+export const REVIEWED_REF_ADDITIONS: ReadonlySet<string> = new Set<string>();
+
+export interface CompatOptions {
+  /** In place of `REVIEWED_REF_ADDITIONS`, for a test. */
+  readonly refAdditions?: ReadonlySet<string>;
+}
 
 type Nodes = Readonly<Record<string, SchemaNode>>;
 
@@ -115,6 +133,37 @@ function isUnpromised(node: SchemaNode): boolean {
 /** What tells one member of a union from another: the definition it names, or its text. */
 function memberKey(member: SchemaNode): string {
   return defName(member['$ref']) ?? JSON.stringify(canonical(member));
+}
+
+/** The definitions that make up what a ref asks for. */
+function isRefShape(name: string): boolean {
+  return name === 'ActionRef' || /^(Op|Target)[A-Z]/.test(name);
+}
+
+/** Pointers to every property `current` has that `frozen` did not, at any depth. */
+function addedProperties(frozen: SchemaNode, current: SchemaNode, path: string): string[] {
+  const was = (own(frozen, 'properties') ?? {}) as Nodes;
+  const now = (own(current, 'properties') ?? {}) as Nodes;
+  const added: string[] = [];
+
+  for (const [name, property] of Object.entries(now)) {
+    const at = `${path}/properties/${name}`;
+
+    if (!Object.hasOwn(was, name)) {
+      added.push(at);
+    } else if (isNode(was[name]) && isNode(property)) {
+      added.push(...addedProperties(was[name], property, at));
+    }
+  }
+
+  const wasItems = own(frozen, 'items');
+  const nowItems = own(current, 'items');
+
+  if (isNode(wasItems) && isNode(nowItems)) {
+    added.push(...addedProperties(wasItems, nowItems, `${path}/items`));
+  }
+
+  return added;
 }
 
 class Comparison {
@@ -191,12 +240,21 @@ class Comparison {
     }
 
     const wasKeys = (was as SchemaNode[]).map(memberKey);
-    const nowKeys = new Set((now as SchemaNode[]).map(memberKey));
+    const nowByKey = new Map((now as SchemaNode[]).map((member) => [memberKey(member), member]));
+    const nowKeys = new Set(nowByKey.keys());
 
-    for (const key of wasKeys) {
-      if (!nowKeys.has(key)) {
+    for (const [index, key] of wasKeys.entries()) {
+      const counterpart = nowByKey.get(key);
+
+      if (!counterpart) {
         this.add(`${path}/oneOf`, `lost the member ${key}`);
+
+        continue;
       }
+
+      // A member that names a definition is matched by the name alone, so what sits beside
+      // the name (its description) is compared here.
+      this.node(was[index] as SchemaNode, counterpart, `${path}/oneOf/${index}`);
     }
 
     const discriminator = frozen['x-agentic-discriminator'];
@@ -351,8 +409,13 @@ class Comparison {
  * Every way `current` breaks a peer written against `frozen`. No issues means it is `frozen`
  * or an addition to it.
  */
-export function compatIssues(frozen: ContractSchema, current: ContractSchema): ContractIssue[] {
+export function compatIssues(
+  frozen: ContractSchema,
+  current: ContractSchema,
+  options: CompatOptions = {}
+): ContractIssue[] {
   const comparison = new Comparison(frozen.$defs, current.$defs);
+  const reviewed = options.refAdditions ?? REVIEWED_REF_ADDITIONS;
   const was = (frozen['x-agentic'] ?? {}) as SchemaNode;
   const now = (current['x-agentic'] ?? {}) as SchemaNode;
 
@@ -415,6 +478,14 @@ export function compatIssues(frozen: ContractSchema, current: ContractSchema): C
       comparison.add(`${path}/x-agentic-stability`, 'a frozen shape cannot become unpromised');
     } else {
       comparison.node(node, counterpart, path);
+
+      if (isRefShape(name)) {
+        for (const at of addedProperties(node, counterpart, path)) {
+          if (!reviewed.has(at)) {
+            comparison.add(at, 'is new in what a ref asks for: unreviewed, it is a break');
+          }
+        }
+      }
     }
   }
 

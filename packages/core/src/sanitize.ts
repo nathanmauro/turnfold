@@ -140,6 +140,15 @@ export function sanitizeDisplayText(input: string): string {
   return out;
 }
 
+/**
+ * `sanitizeDisplayText` for text that is shown on one line: a resource address, a summary, a
+ * label. A line feed or a tab there could start a fake line of its own, so each becomes a
+ * space.
+ */
+export function sanitizeDisplayLine(input: string): string {
+  return sanitizeDisplayText(input).replace(/[\n\t]/g, ' ');
+}
+
 function skipOscBody(input: string, start: number): number {
   const len = input.length;
   let i = start;
