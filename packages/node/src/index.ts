@@ -1,6 +1,7 @@
 export * from './tail.js';
 export * from './blob.js';
 export * from './claude.js';
+export * from './codex/adapter.js';
 export * from './clipboard.js';
 export * from './authority/execute.js';
 export * from './authority/offer.js';

@@ -807,3 +807,150 @@ export function extractOversizedEnvelope(line: string): OversizedEnvelope | null
     ...(usage !== undefined ? { usage } : {}),
   };
 }
+
+/** Strings longer than this are left out of a slim parse. */
+export const SLIM_STRING_UNITS = 16_384;
+
+const SLIM_HEAD_UNITS = 1024;
+const SLIM_MAX_DEPTH = 256;
+
+/**
+ * A string an oversized line's slim parse left out: how long it is, in UTF-16 code units of
+ * the decoded string, and how it starts.
+ */
+export class LargeString {
+  constructor(
+    readonly units: number,
+    readonly head: string
+  ) {}
+}
+
+const INVALID = Symbol('invalid');
+
+/** The length of a string literal once decoded, counted without decoding it. */
+function decodedUnits(src: string, openQuote: number, closeQuote: number): number {
+  let units = 0;
+  let i = openQuote + 1;
+
+  while (i < closeQuote) {
+    // `\uXXXX` is six characters for one unit; every other escape is two for one.
+    if (src.charCodeAt(i) === 0x5c) {
+      i += src.charCodeAt(i + 1) === 0x75 ? 6 : 2;
+    } else {
+      i += 1;
+    }
+
+    units += 1;
+  }
+
+  return units;
+}
+
+/** Decodes the start of a long string literal, backing off an escape the cut went through. */
+function largeStringOf(src: string, openQuote: number, closeQuote: number): LargeString {
+  const units = decodedUnits(src, openQuote, closeQuote);
+  const cut = src.slice(openQuote + 1, openQuote + 1 + SLIM_HEAD_UNITS);
+
+  for (let drop = 0; drop <= 6; drop++) {
+    const decoded = decodeJsonStringSlice(
+      `"${cut.slice(0, cut.length - drop)}"`,
+      0,
+      cut.length - drop + 1
+    );
+
+    if (decoded !== null) {
+      return new LargeString(units, decoded);
+    }
+  }
+
+  return new LargeString(units, '');
+}
+
+function defineOwn(target: Record<string, unknown>, key: string, value: unknown): void {
+  // A plain assignment to `__proto__` would set the prototype, not a property.
+  Object.defineProperty(target, key, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
+}
+
+function slimValue(src: string, start: number, end: number, depth: number): unknown {
+  if (depth > SLIM_MAX_DEPTH) {
+    return INVALID;
+  }
+
+  const first = src.charCodeAt(start);
+
+  if (first === 0x22) {
+    if (end - start - 2 > SLIM_STRING_UNITS) {
+      return largeStringOf(src, start, end - 1);
+    }
+
+    return decodeJsonStringSlice(src, start, end - 1) ?? INVALID;
+  }
+
+  if (first === 0x7b) {
+    const out: Record<string, unknown> = {};
+    let valid = true;
+
+    const closed = iterateJsonObject(src, start, end, (key, valStart, valEnd) => {
+      const value = slimValue(src, valStart, valEnd, depth + 1);
+
+      if (value === INVALID) {
+        valid = false;
+      } else {
+        defineOwn(out, key, value);
+      }
+    });
+
+    return closed && valid ? out : INVALID;
+  }
+
+  if (first === 0x5b) {
+    const out: unknown[] = [];
+    let valid = true;
+
+    const closed = iterateJsonArray(src, start, end, (elemStart, elemEnd) => {
+      const value = slimValue(src, elemStart, elemEnd, depth + 1);
+
+      if (value === INVALID) {
+        valid = false;
+      } else {
+        out.push(value);
+      }
+    });
+
+    return closed && valid ? out : INVALID;
+  }
+
+  return parseSmallValue(src, start, end) ?? (src.slice(start, end) === 'null' ? null : INVALID);
+}
+
+/**
+ * Parses an oversized line with every string over `SLIM_STRING_UNITS` replaced by a
+ * `LargeString`, so a fold can read its shape without holding a multi-MB payload. The text
+ * is checked as it is read: a line that is not one JSON object is null.
+ */
+export function slimOversizedLine(line: string): Record<string, unknown> | null {
+  const start = skipWhitespace(line, 0);
+
+  if (start >= line.length || line.charCodeAt(start) !== 0x7b) {
+    return null;
+  }
+
+  const end = skipJsonValue(line, start);
+
+  if (end < 0 || skipWhitespace(line, end) !== line.length) {
+    return null;
+  }
+
+  const value = slimValue(line, start, end, 0);
+
+  if (value === INVALID || !value || typeof value !== 'object' || Array.isArray(value)) {
+    return null;
+  }
+
+  return value as Record<string, unknown>;
+}

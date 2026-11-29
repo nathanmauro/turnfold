@@ -29,9 +29,7 @@ import {
 } from '@agentic-sdk/core/contract';
 import {
   type Authority,
-  ClaudeTranscriptAdapter,
   INFRA_RUNTIME,
-  TailCursorCache,
   createAuthority,
   processStartTime,
   sealProblem,
@@ -48,6 +46,7 @@ import {
   queryExplain,
   queryOutput,
   querySessions,
+  readSources,
 } from './queries.js';
 import { onStopSignals } from './signals.js';
 
@@ -507,12 +506,9 @@ export function serve(opts: ServeOptions): ServeHandle {
     )
   );
 
-  const adapter = new ClaudeTranscriptAdapter({
-    roots: opts.roots,
-    cursors: opts.readCache === false ? undefined : new TailCursorCache(),
-  });
-
-  const queries: QueryContext = { adapter, roots: opts.roots, idsOnly: true };
+  // Every harness `ae` reads; the wire has no way to pick one, and needs none.
+  const sources = readSources({ roots: opts.roots, cursors: opts.readCache !== false });
+  const queries: QueryContext = { sources, roots: opts.roots, idsOnly: true };
 
   // Aborted when the server stops for any reason but end of input: nothing new may claim.
   const cancel = new AbortController();

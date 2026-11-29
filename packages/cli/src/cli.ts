@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { pathToFileURL } from 'node:url';
 import { SCHEMA_VERSION, encodeWireJson, sanitizeDisplayText } from '@agentic-sdk/core';
-import { ClaudeTranscriptAdapter, type ClipboardRunner, copyToClipboard } from '@agentic-sdk/node';
+import { type ClipboardRunner, copyToClipboard } from '@agentic-sdk/node';
 import { INFRA_USAGE, runInfraCli } from './infra.js';
 import { SCHEMA_USAGE, runSchemaCli } from './schema.js';
 import {
@@ -12,6 +12,7 @@ import {
   queryExplain,
   queryOutput,
   querySessions,
+  readSources,
 } from './queries.js';
 import { SERVE_USAGE, runServeCli } from './serve.js';
 import { onStopSignals } from './signals.js';
@@ -68,7 +69,8 @@ function parseFlags(args: readonly string[]): {
             key === 'project' ||
             key === 'stream' ||
             key === 'recent' ||
-            key === 'root') &&
+            key === 'root' ||
+            key === 'harness') &&
           next !== undefined &&
           !next.startsWith('--')
         ) {
@@ -124,8 +126,8 @@ function printUsage(io: CliIo): void {
   const lines = [
     'Usage: ae <command> [options]',
     '',
-    'Commands:',
-    '  ae sessions [--limit N] [--project <substr>] [--json]',
+    'Commands (each reads Codex and Claude; --harness claude|codex reads one):',
+    '  ae sessions [--limit N] [--project <substr>] [--harness claude|codex] [--json]',
     '  ae commands <session-id-or-path> [--limit N] [--subagents] [--failed] [--all-branches] [--json]',
     '  ae copy-cmd <session-id-or-path> <index-or-id> [--raw] [--stdout]',
     '  ae copy-out <session-id-or-path> <index-or-id> [--stream merged|stdout|stderr] [--raw] [--stdout]',
@@ -157,8 +159,15 @@ export function runCli(argv: readonly string[], io: CliIo = DEFAULT_IO): number 
   const { positional, flags } = parseFlags(rest);
   const rootFlag = strFlag(flags, 'root');
   const roots = rootFlag ? [rootFlag] : io.roots;
-  const adapter = new ClaudeTranscriptAdapter(roots ? { roots } : undefined);
-  const ctx: QueryContext = { adapter, roots };
+  const harness = strFlag(flags, 'harness');
+
+  if (harness !== undefined && harness !== 'claude' && harness !== 'codex') {
+    io.stderr(`Invalid --harness value: ${harness} (expected claude|codex)\n`);
+
+    return 2;
+  }
+
+  const ctx: QueryContext = { sources: readSources({ roots, harness }), roots };
   const asJson = boolFlag(flags, 'json');
 
   try {
@@ -183,11 +192,12 @@ export function runCli(argv: readonly string[], io: CliIo = DEFAULT_IO): number 
       for (const s of body.sessions) {
         const shortId = sanitizeDisplayText(s.nativeId).slice(0, 12);
         const when = formatDateShort(s.lastActivityAtMs);
+        const harnessTag = s.harness.padEnd(6);
         const title = sanitizeDisplayText(s.title.text).replace(/\s+/g, ' ').slice(0, 64);
         const branch = s.gitBranch ? ` [${sanitizeDisplayText(s.gitBranch)}]` : '';
         const cwd = s.cwd ? ` (${sanitizeDisplayText(s.cwd)})` : '';
 
-        io.stdout(`${shortId}  ${when}  ${title}${branch}${cwd}\n`);
+        io.stdout(`${shortId}  ${when}  ${harnessTag}  ${title}${branch}${cwd}\n`);
       }
 
       return 0;

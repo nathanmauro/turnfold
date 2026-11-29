@@ -102,14 +102,19 @@ export interface LoadedSubagent {
   readonly diagnostics: FoldDiagnostics;
 }
 
-export interface LoadedClaudeSession {
+/** A session as a harness's adapter loads it: what the read verbs use, whichever harness. */
+export interface LoadedSession {
   readonly sourcePath: string;
   readonly session: SessionFact;
   readonly turns: readonly TurnFact[];
   readonly items: readonly TurnItemFact[];
+  /** Its own commands, then its subagents'. */
   readonly commands: readonly CommandFact[];
   readonly subagents: readonly LoadedSubagent[];
   readonly diagnostics: FoldDiagnostics;
+}
+
+export interface LoadedClaudeSession extends LoadedSession {
   readonly blobs: BlobStore;
 }
 
@@ -521,6 +526,43 @@ function discoverSubagentFiles(
   return out;
 }
 
+/**
+ * The seam between the read verbs and a harness: what `ae` and `ae serve` call on an
+ * adapter, and nothing more. Every harness's adapter implements it.
+ */
+export interface TranscriptSource {
+  readonly harness: Harness;
+
+  listSessions(opts?: {
+    limit?: number;
+    project?: string;
+    roots?: readonly string[];
+  }): SessionListItem[];
+
+  /** An id, a uri, a unique id prefix, or a path to a transcript this harness wrote. */
+  resolveSessionPath(selector: string, roots?: readonly string[]): string | null;
+
+  /** The same, never a path: the lookup a wire surface gets. */
+  resolveSessionId(selector: string, roots?: readonly string[]): string | null;
+
+  loadSession(
+    sessionIdOrPath: string,
+    opts?: { includeSubagents?: boolean; roots?: readonly string[] }
+  ): LoadedSession;
+
+  readCommandOutput(
+    loaded: LoadedSession,
+    ref: Pick<ItemRef, 'session' | 'itemId'>,
+    opts?: { stream?: 'merged' | 'stdout' | 'stderr'; raw?: boolean }
+  ): ReadCommandOutputResult;
+
+  doctor(opts?: {
+    paths?: readonly string[];
+    recent?: number;
+    roots?: readonly string[];
+  }): DoctorReport;
+}
+
 export interface ClaudeTranscriptAdapterOptions {
   readonly roots?: readonly string[];
   /**
@@ -530,7 +572,8 @@ export interface ClaudeTranscriptAdapterOptions {
   readonly cursors?: TailCursorCache;
 }
 
-export class ClaudeTranscriptAdapter {
+export class ClaudeTranscriptAdapter implements TranscriptSource {
+  readonly harness = 'claude' as const;
   private readonly customRoots?: readonly string[];
   private readonly cursors?: TailCursorCache;
 
@@ -699,7 +742,6 @@ export class ClaudeTranscriptAdapter {
           commands: subCommands,
           diagnostics: subMat.diagnostics,
         });
-
       }
     }
 

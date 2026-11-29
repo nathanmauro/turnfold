@@ -29,6 +29,7 @@ const SERVE = 'packages/cli/test/serve-contract.test.mjs';
 const SELECT = 'packages/cli/test/selectors.test.mjs';
 const KIT = 'packages/cli/test/contract-kit.test.mjs';
 const FOLD = 'packages/core/test/claude-fold.test.mjs';
+const CODEX_FOLD = 'packages/core/test/codex-fold.test.mjs';
 const AUTHORITY = 'packages/node/test/infra-authority.test.mjs';
 const TERRAFORM = 'packages/node/test/infra-terraform.test.mjs';
 
@@ -305,6 +306,34 @@ const MUTANTS = [
     '{ detail: sanitizeDisplayText(outcome.detail) }',
     '{ detail: outcome.detail }',
     SERVE,
+  ],
+  [
+    'codex: the model output of a call overrides the client record of it',
+    'packages/core/src/fold/codex.ts',
+    '  if (state.nativeSettled.has(id)) {\n    return;\n  }\n',
+    '',
+    CODEX_FOLD,
+  ],
+  [
+    'codex: identity from any session_meta, not only ordinal 0',
+    'packages/core/src/fold/codex.ts',
+    '  if (ordinal !== 0) {',
+    '  if (ordinal === undefined) {',
+    CODEX_FOLD,
+  ],
+  [
+    'codex: any phased message is the last answer, commentary too',
+    'packages/core/src/fold/codex.ts',
+    "  if (phase === 'final_answer') {",
+    "  if (phase !== 'unknown') {",
+    CODEX_FOLD,
+  ],
+  [
+    'codex: injected user parts are a prompt',
+    'packages/core/src/fold/codex.ts',
+    'const written = contentParts(content).filter((part) => !isInjectedPart(part));',
+    'const written = contentParts(content);',
+    CODEX_FOLD,
   ],
 ];
 
