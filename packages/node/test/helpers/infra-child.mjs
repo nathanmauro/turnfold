@@ -12,6 +12,7 @@ const authority = createAuthority({
       metaDir: input.metaDir,
       crashAfterApply: input.crashAfterApply === true,
       isolatedApplyRelease: input.isolatedApplyRelease ?? null,
+      planRelease: input.planRelease ?? null,
     }),
   },
 });

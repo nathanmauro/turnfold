@@ -608,6 +608,109 @@ test('revert converges to an earlier revision in two confirmed steps and is a ne
   assert.equal(world.authority.status('demo').stateVersion, 3);
 });
 
+test('plans of an earlier revision never touch the working tree, across processes and kills', async (t) => {
+  const world = await makeWorld(t, { 'a.txt': '1' });
+
+  assert.equal((await world.applyConfirmed()).outcome, 'done');
+
+  writeSpec(world.specRoot, { 'a.txt': '2', 'b.txt': 'new' });
+
+  assert.equal((await world.applyConfirmed()).outcome, 'done');
+
+  const specFile = join(world.specRoot, 'spec.json');
+  // Outside the world's root: that root is removed first when the test ends, and the release
+  // has to outlive it.
+  const holdDir = mkdtempSync(join(tmpdir(), 'agentic-hold-'));
+  const release = join(holdDir, 'release-plans');
+  const expected = await world.authority.execute(makeRef({ op: 'infra_plan', targetRevision: 1 }));
+
+  assert.equal(expected.outcome, 'done');
+
+  const input = {
+    stateDir: world.stateDir,
+    liveDir: world.liveDir,
+    metaDir: world.metaDir,
+    planRelease: release,
+    ref: makeRef({ op: 'infra_plan', targetRevision: 1 }, 2),
+  };
+
+  // Two processes plan revision 1 at once and a third is killed while its plan is open. Each
+  // has its own lane, so nothing but the design keeps them off the working tree.
+  const planners = [runChild(input), runChild(input)];
+  const doomed = spawn(process.execPath, [CHILD, JSON.stringify(input)], { stdio: 'ignore' });
+
+  // Whatever fails below, no child is left holding a plan open for ever.
+  t.after(() => {
+    doomed.kill('SIGKILL');
+    writeFileSync(release, '');
+    setTimeout(() => rmSync(holdDir, { recursive: true, force: true }), 2000).unref();
+  });
+  const started = () => readEvents(world.metaDir).filter((e) => e.event === 'plan-start').length;
+  const before = started();
+
+  for (let waited = 0; started() < before + 3; waited += 10) {
+    assert.ok(waited < 20000, 'three plans did not start');
+
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+
+  // All three plans are open. The tree still holds the owner's spec, and the owner edits it.
+  assert.deepEqual(JSON.parse(readFileSync(specFile, 'utf8')).files, {
+    'a.txt': '2',
+    'b.txt': 'new',
+  });
+
+  writeSpec(world.specRoot, { 'a.txt': 'edited while they planned' });
+
+  const killed = new Promise((resolve) => doomed.on('exit', resolve));
+
+  doomed.kill('SIGKILL');
+  await killed;
+  writeFileSync(release, '');
+
+  const results = await Promise.all(planners);
+
+  for (const { result } of results) {
+    assert.equal(result.outcome, 'done');
+    assert.equal(result.data.planHash, expected.data.planHash);
+  }
+
+  // The edit survived every plan and the kill, and nothing was claimed or applied.
+  assert.deepEqual(JSON.parse(readFileSync(specFile, 'utf8')).files, {
+    'a.txt': 'edited while they planned',
+  });
+  assert.equal(world.authority.status('demo').stateVersion, 2);
+  assert.deepEqual(readLive(world.liveDir), { 'a.txt': '2', 'b.txt': 'new' });
+});
+
+test('a revert whose working spec is edited while it plans refuses spec_dirty and keeps the edit', async (t) => {
+  let editDuringPlan = null;
+  const world = await makeWorld(t, { 'a.txt': '1' }, { onPlan: () => editDuringPlan?.() });
+
+  assert.equal((await world.applyConfirmed()).outcome, 'done');
+
+  writeSpec(world.specRoot, { 'a.txt': '2' });
+
+  assert.equal((await world.applyConfirmed()).outcome, 'done');
+
+  const revert = { op: 'infra_revert', targetRevision: 1 };
+  const asked = await world.authority.execute(makeRef(revert, 2));
+
+  assert.equal(asked.reason, 'needs_confirmation');
+
+  // The confirmed revert plans revision 1 while the owner starts an edit no revision holds.
+  editDuringPlan = () => writeSpec(world.specRoot, { 'a.txt': 'owner edit' });
+
+  const refused = await world.authority.execute(makeRef(revert, 2, asked.confirmToken));
+
+  assert.equal(refused.reason, 'spec_dirty');
+  assert.deepEqual(JSON.parse(readFileSync(join(world.specRoot, 'spec.json'), 'utf8')).files, {
+    'a.txt': 'owner edit',
+  });
+  assert.equal(world.authority.status('demo').stateVersion, 2);
+  assert.deepEqual(readLive(world.liveDir), { 'a.txt': '2' });
+});
+
 test('the wire names a stack, never a path: unregistered or malformed targets are refused', async (t) => {
   const world = await makeWorld(t, { 'a.txt': '1' });
   const exec = (ref) => world.authority.execute(ref);

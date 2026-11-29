@@ -314,4 +314,38 @@ test('real Terraform: plan, hash-bound apply, drift, fail-closed refusal and rev
     // The state file exists right next to the spec, so the allowlist is what kept it out.
     assert.equal(existsSync(join(specRoot, 'terraform.tfstate')), true);
   });
+
+  await t.test(
+    'an earlier spec that names its own absolute path is refused, not misapplied',
+    async () => {
+      const absolute = `${HEADER}
+resource "local_file" "c" {
+  filename = "\${abspath(path.module)}/out/c.txt"
+  content  = "absolute"
+}
+`;
+
+      writeFileSync(mainTf, absolute);
+      assert.equal((await applyConfirmed()).receipt.seq, 5);
+      writeFileSync(mainTf, HEADER);
+      assert.equal((await applyConfirmed()).receipt.seq, 6);
+      assert.equal(live('c.txt'), null);
+
+      // Planned apart from the working tree, revision 5 would name the scratch copy's path.
+      const refused = await authority.execute(makeRef({ op: 'infra_plan', targetRevision: 5 }));
+
+      assert.equal(refused.reason, 'plan_failed', JSON.stringify(refused));
+      assert.match(refused.detail, /absolute path/);
+      assert.equal(readFileSync(mainTf, 'utf8'), HEADER);
+
+      // Planning an earlier revision that uses only relative paths still works next to it.
+      const relative = await authority.execute(makeRef({ op: 'infra_plan', targetRevision: 3 }));
+
+      assert.equal(relative.outcome, 'done', JSON.stringify(relative));
+      assert.deepEqual(
+        relative.data.changes.map((c) => [c.address, c.action]),
+        [['local_file.b', 'create']]
+      );
+    }
+  );
 });

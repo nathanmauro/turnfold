@@ -107,6 +107,9 @@ export function fakeProvider({
   // When set, the apply runs in its own process, the way a real provider binary does, and
   // changes nothing until this file exists.
   isolatedApplyRelease = null,
+  // When set, every plan stays open until this file exists, so a test can hold the plans of
+  // several processes open at once.
+  planRelease = null,
 }) {
   mkdirSync(liveDir, { recursive: true });
   mkdirSync(metaDir, { recursive: true });
@@ -131,9 +134,15 @@ export function fakeProvider({
       return existsSync(path) ? [{ path: 'spec.json', bytes: readFileSync(path) }] : [];
     },
 
-    async plan(specRoot, cancel) {
+    // With `spec`, those files are planned in place of the ones under `specRoot`, which is
+    // not written to: the way the authority plans an earlier revision.
+    async plan(specRoot, cancel, spec) {
       active += 1;
       note('plan-start');
+
+      while (planRelease && !existsSync(planRelease) && !cancel?.aborted) {
+        await sleepUnless(10, cancel);
+      }
 
       // A function lets a test hold one plan open without slowing every other plan down.
       const delayMs = typeof planDelayMs === 'function' ? planDelayMs() : planDelayMs;
@@ -149,7 +158,9 @@ export function fakeProvider({
 
       note('plan-end');
 
-      const desired = JSON.parse(readFileSync(join(specRoot, 'spec.json'), 'utf8')).files;
+      const planned = spec?.find((file) => file.path === 'spec.json')?.bytes;
+      const specJson = planned ?? readFileSync(join(specRoot, 'spec.json'));
+      const desired = JSON.parse(Buffer.from(specJson).toString('utf8')).files;
       const observed = readLive(liveDir);
       const names = [...new Set([...Object.keys(desired), ...Object.keys(observed)])].sort();
       const changes = [];

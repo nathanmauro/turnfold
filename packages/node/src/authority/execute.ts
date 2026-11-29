@@ -313,14 +313,16 @@ export function createAuthority(opts: AuthorityOptions = {}): Authority {
   };
 
   /**
-   * Plans the working spec. The spec is read before and after the provider runs: the caller's
-   * editor is not under any lock of ours, and a plan of a spec that changed mid-plan describes
-   * neither version.
+   * Plans the working spec, or `earlier`, the spec a revision holds. The working spec is read
+   * before and after the provider runs: the caller's editor is not under any lock of ours, and
+   * a plan of a spec that changed mid-plan describes neither version. An earlier spec comes
+   * from the ledger, which nobody edits, and the provider plans it without touching the tree.
    */
   const freshPlan = async (
     ctx: StackContext,
     stateVersion: number,
-    cancel: AbortSignal
+    cancel: AbortSignal,
+    earlier?: readonly SpecFile[]
   ): Promise<FreshPlan | Refusal> => {
     const { provider, record, ledger } = ctx;
 
@@ -328,13 +330,15 @@ export function createAuthority(opts: AuthorityOptions = {}): Authority {
       return cancelled();
     }
 
-    const files = await provider.specFiles(record.specRoot);
+    const files = earlier ?? (await provider.specFiles(record.specRoot));
     const digest = specDigest(files);
 
     let plan: ProviderPlan;
 
     try {
-      plan = await provider.plan(record.specRoot, cancel);
+      plan = earlier
+        ? await provider.plan(record.specRoot, cancel, earlier)
+        : await provider.plan(record.specRoot, cancel);
     } catch (err) {
       if (cancel.aborted) {
         return cancelled();
@@ -353,7 +357,7 @@ export function createAuthority(opts: AuthorityOptions = {}): Authority {
       return cancelled();
     }
 
-    const digestAfter = specDigest(await provider.specFiles(record.specRoot));
+    const digestAfter = earlier ? digest : specDigest(await provider.specFiles(record.specRoot));
 
     if (digestAfter !== digest) {
       await provider.discard(plan.handle);
@@ -398,9 +402,9 @@ export function createAuthority(opts: AuthorityOptions = {}): Authority {
 
   /**
    * A plan of the working spec, or of the spec an earlier revision holds: the plan a revert
-   * to it would show, for a caller that wants to read it again before confirming. Either
-   * way nothing is left changed. The earlier spec is in the working tree only while the
-   * provider plans it, inside the stack's lane.
+   * to it would show, for a caller that wants to read it again before confirming. Either way
+   * it is a read: the earlier spec is planned apart from the working tree, which it never
+   * enters, so no other process and no kill can find it there.
    */
   const runPlan = async (
     ctx: StackContext,
@@ -414,24 +418,16 @@ export function createAuthority(opts: AuthorityOptions = {}): Authority {
       return planOnce();
     }
 
-    if (headStatus(ctx.record.stack, head) === 'in_progress') {
-      return refuse('owned_elsewhere', `sequence ${head?.intent.seq} is being applied`);
+    const earlier = revisionSpec(ctx, targetRevision);
+
+    if (isRefusal(earlier)) {
+      return earlier;
     }
 
-    const restored = await restoreRevision(ctx, targetRevision);
+    return planOnce(earlier);
 
-    if (isRefusal(restored)) {
-      return restored;
-    }
-
-    try {
-      return await planOnce();
-    } finally {
-      restored.undo();
-    }
-
-    async function planOnce(): Promise<ExecuteResult> {
-      const fresh = await freshPlan(ctx, stateVersion, cancel);
+    async function planOnce(spec?: readonly SpecFile[]): Promise<ExecuteResult> {
+      const fresh = await freshPlan(ctx, stateVersion, cancel, spec);
 
       if (isRefusal(fresh)) {
         return fresh;
@@ -474,17 +470,11 @@ export function createAuthority(opts: AuthorityOptions = {}): Authority {
 
   /**
    * Revert means "converge live state to the spec of revision N", not "undo apply N+1":
-   * out-of-band changes make an inverse delta unknowable. This step puts revision N's spec
-   * in the working tree; the shared mutation path then plans, confirms and applies it.
-   *
-   * It hands back how to undo itself. The spec stays restored only if the revert goes on to
-   * claim a sequence: a refusal, a request for confirmation included, has to leave nothing
-   * changed, and the plan it shows is made again from the restored spec on the next step.
+   * out-of-band changes make an inverse delta unknowable. This is revision N's spec, from the
+   * ledger. It is planned apart from the working tree and written there only by a revert that
+   * has claimed its sequence.
    */
-  const restoreRevision = async (
-    ctx: StackContext,
-    targetRevision: number
-  ): Promise<Refusal | { readonly undo: () => void }> => {
+  const revisionSpec = (ctx: StackContext, targetRevision: number): Refusal | SpecFile[] => {
     if (targetRevision < 1) {
       return refuse('unsupported', 'no_prior_revision: there is no spec before revision 1');
     }
@@ -495,26 +485,24 @@ export function createAuthority(opts: AuthorityOptions = {}): Authority {
       return refuse('unsupported', `unknown_revision: ${targetRevision}`);
     }
 
+    return ctx.ledger.readSpec(target.intent.manifest);
+  };
+
+  /**
+   * The working spec, when a revert may overwrite it: some revision already holds it, so
+   * nothing is lost. Otherwise a refusal.
+   */
+  const workingSpecHeld = async (ctx: StackContext): Promise<Refusal | SpecFile[]> => {
     const current = await ctx.provider.specFiles(ctx.record.specRoot);
-    const currentDigest = specDigest(current);
 
-    if (currentDigest === target.intent.specDigest) {
-      return { undo: () => undefined };
-    }
-
-    // Overwriting is safe only when some revision already holds the working spec.
-    if (!ctx.ledger.holdsSpec(currentDigest)) {
+    if (!ctx.ledger.holdsSpec(specDigest(current))) {
       return refuse(
         'spec_dirty',
         'the working spec has edits no revision holds; apply or discard them before reverting'
       );
     }
 
-    const restored = ctx.ledger.readSpec(target.intent.manifest);
-
-    restoreSpec(ctx.record.specRoot, restored, current);
-
-    return { undo: () => restoreSpec(ctx.record.specRoot, current, restored) };
+    return [...current];
   };
 
   const runMutation = async (
@@ -566,27 +554,28 @@ export function createAuthority(opts: AuthorityOptions = {}): Authority {
       return refuse('stale_state', `the stack is at ${stateVersion}, ${asked}`);
     }
 
-    let undoRestore: (() => void) | null = null;
-    let claimed = false;
+    // A revert plans the earlier spec where the working tree cannot see it. Until it claims a
+    // sequence it has written nothing, so every refusal, a cancel or a throw included, leaves
+    // the tree as it was with nothing to put back.
+    let earlier: readonly SpecFile[] | undefined;
 
     if (targetRevision !== undefined) {
-      const restored = await restoreRevision(ctx, targetRevision);
+      const spec = revisionSpec(ctx, targetRevision);
 
-      if (isRefusal(restored)) {
-        return restored;
+      if (isRefusal(spec)) {
+        return spec;
       }
 
-      undoRestore = restored.undo;
+      const held = await workingSpecHeld(ctx);
+
+      if (isRefusal(held)) {
+        return held;
+      }
+
+      earlier = spec;
     }
 
-    // Whatever ends the revert before a claim, a throw included, the working spec goes back.
-    try {
-      return await proceed();
-    } finally {
-      if (!claimed) {
-        undoRestore?.();
-      }
-    }
+    return proceed();
 
     async function proceed(): Promise<ExecuteResult> {
       const bindingFor = (hash: string): ConfirmBinding =>
@@ -602,7 +591,7 @@ export function createAuthority(opts: AuthorityOptions = {}): Authority {
           : null;
 
       // G5: never trust a stored plan. Plan again and compare.
-      const fresh = await freshPlan(ctx, stateVersion, cancel);
+      const fresh = await freshPlan(ctx, stateVersion, cancel, earlier);
 
       if (isRefusal(fresh)) {
         return fresh;
@@ -658,6 +647,16 @@ export function createAuthority(opts: AuthorityOptions = {}): Authority {
         return cancelled();
       }
 
+      // The owner may have edited the working spec while the revert planned. Read it again
+      // just before the claim: an edit no revision holds is never overwritten.
+      const overwritten = earlier === undefined ? null : await workingSpecHeld(ctx);
+
+      if (overwritten !== null && isRefusal(overwritten)) {
+        await provider.discard(plan.handle);
+
+        return overwritten;
+      }
+
       // C: claim the next sequence. The spec is snapshotted now, from the bytes that were
       // planned, so a crash during the apply cannot lose the revision.
       const seq = stateVersion + 1;
@@ -685,8 +684,6 @@ export function createAuthority(opts: AuthorityOptions = {}): Authority {
         return refuse('stale_state', `sequence ${seq} was claimed by another writer`);
       }
 
-      claimed = true;
-
       // A: from here on the result always carries a receipt.
       const flight = flightKey(record.stack, seq);
       const receiptBase = {
@@ -712,6 +709,12 @@ export function createAuthority(opts: AuthorityOptions = {}): Authority {
       let applied: { ok: boolean; log: string };
 
       try {
+        // A claimed revert makes revision N's spec the working spec, then applies the plan
+        // made from it. The owner commits the resulting diff; the authority never does.
+        if (overwritten !== null) {
+          restoreSpec(record.specRoot, fresh.files, overwritten);
+        }
+
         applied = await provider.apply(plan.handle, { interrupt, onChild });
       } catch (err) {
         applied = { ok: false, log: err instanceof Error ? err.message : String(err) };

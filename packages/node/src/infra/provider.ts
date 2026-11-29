@@ -61,8 +61,14 @@ export interface InfraProvider {
   /**
    * Diffs the spec against live state. Must not change live state. Aborting `cancel` stops
    * the plan and rejects with `InfraProviderError`.
+   *
+   * With `spec`, those files are planned in place of the spec files under `specRoot`, and
+   * nothing under `specRoot` is written: this is how the authority plans an earlier revision
+   * while the working tree belongs to its owner. The handle still applies from `specRoot`.
+   * A provider that cannot plan a spec apart from its root rejects instead of planning the
+   * working one.
    */
-  plan(specRoot: string, cancel: AbortSignal): Promise<ProviderPlan>;
+  plan(specRoot: string, cancel: AbortSignal, spec?: readonly SpecFile[]): Promise<ProviderPlan>;
 
   /**
    * Applies exactly the change set `plan` returned for this handle, or fails. A provider

@@ -1,6 +1,17 @@
-import { lstatSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import {
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { assertSafeSpecPath } from './ledger.js';
 import { canonicalJson, fingerprintChange } from './planhash.js';
 import {
   type ApplyContext,
@@ -204,6 +215,70 @@ function collectSpecFiles(root: string, relDir: string, out: SpecFile[]): void {
   }
 }
 
+/** Every directory, relative to the root, that holds one of `paths`, the root (`''`) included. */
+function dirsHolding(paths: readonly string[]): Set<string> {
+  const dirs = new Set<string>(['']);
+
+  for (const path of paths) {
+    const segments = path.split('/');
+
+    for (let depth = 1; depth < segments.length; depth += 1) {
+      dirs.add(segments.slice(0, depth).join('/'));
+    }
+  }
+
+  return dirs;
+}
+
+/**
+ * Lays out `spec` in `mirror` over everything else in `root`. A directory that holds spec files,
+ * the working ones or the planned ones, is made for real; every other entry is a symlink back
+ * into `root` (state, `.terraform`, templates, modules without spec changes). So the plan sees
+ * the same state and the same provider install, and nothing it does can write a spec file of
+ * the working tree.
+ */
+function buildMirror(
+  root: string,
+  mirror: string,
+  working: readonly SpecFile[],
+  spec: readonly SpecFile[]
+): void {
+  const realDirs = dirsHolding([...working, ...spec].map((file) => file.path));
+  const workingPaths = new Set(working.map((file) => file.path));
+
+  const walk = (relDir: string): void => {
+    const absDir = relDir === '' ? root : join(root, relDir);
+
+    for (const name of readdirSync(absDir)) {
+      const rel = relDir === '' ? name : `${relDir}/${name}`;
+
+      if (workingPaths.has(rel)) {
+        continue;
+      }
+
+      if (realDirs.has(rel) && lstatSync(join(absDir, name)).isDirectory()) {
+        mkdirSync(join(mirror, rel));
+        walk(rel);
+
+        continue;
+      }
+
+      symlinkSync(join(absDir, name), join(mirror, rel));
+    }
+  };
+
+  walk('');
+
+  for (const file of spec) {
+    assertSafeSpecPath(file.path);
+
+    const dest = join(mirror, ...file.path.split('/'));
+
+    mkdirSync(dirname(dest), { recursive: true });
+    writeFileSync(dest, file.bytes, { mode: 0o600 });
+  }
+}
+
 /**
  * Drives Terraform or OpenTofu through saved plan files: `plan -out`, `show -json`, and
  * `apply <planfile>`. It never runs `apply -auto-approve`, `destroy` or anything else that
@@ -250,14 +325,31 @@ export function terraformProvider(opts: TerraformProviderOptions = {}): InfraPro
       return files;
     },
 
-    async plan(specRoot: string, cancel: AbortSignal): Promise<ProviderPlan> {
+    async plan(
+      specRoot: string,
+      cancel: AbortSignal,
+      spec?: readonly SpecFile[]
+    ): Promise<ProviderPlan> {
       // mkdtemp creates the directory 0700; the plan file can hold secrets in clear.
       const planDir = mkdtempSync(join(tmpdir(), 'agentic-plan-'));
       const handle: TerraformHandle = { specRoot, planDir, planFile: join(planDir, 'plan.tfplan') };
 
+      // An earlier spec is planned in a mirror of the root. The saved plan carries its own
+      // configuration, so it still applies from the real root.
+      const mirrorDir = spec === undefined ? null : mkdtempSync(join(tmpdir(), 'agentic-spec-'));
+      const mirror = mirrorDir === null ? null : realpathSync(mirrorDir);
+      const planRoot = mirror ?? specRoot;
+
       try {
+        if (mirror !== null && spec !== undefined) {
+          const working: SpecFile[] = [];
+
+          collectSpecFiles(specRoot, '', working);
+          buildMirror(specRoot, mirror, working, spec);
+        }
+
         const planned = await runPlanStep(
-          specRoot,
+          planRoot,
           [
             'plan',
             '-input=false',
@@ -274,10 +366,21 @@ export function terraformProvider(opts: TerraformProviderOptions = {}): InfraPro
           throw new InfraProviderError(planned.stderr.trim() || planned.stdout.trim());
         }
 
-        const shown = await runPlanStep(specRoot, ['show', '-json', handle.planFile], cancel);
+        const shown = await runPlanStep(planRoot, ['show', '-json', handle.planFile], cancel);
 
         if (shown.code !== 0) {
           throw new InfraProviderError(shown.stderr.trim());
+        }
+
+        // A spec that reads its own absolute path (abspath, path.cwd) planned the mirror, and
+        // its apply would act there. Refuse rather than apply a plan of the wrong place.
+        const leaked = [mirror, mirrorDir].some((path) => path && shown.stdout.includes(path));
+
+        if (leaked) {
+          throw new InfraProviderError(
+            'the spec refers to its own absolute path, so an earlier revision of it cannot be ' +
+              'planned apart from the working tree'
+          );
         }
 
         return { changes: parseTerraformPlan(shown.stdout), handle };
@@ -285,6 +388,10 @@ export function terraformProvider(opts: TerraformProviderOptions = {}): InfraPro
         discardHandle(handle);
 
         throw err;
+      } finally {
+        if (mirror !== null) {
+          rmSync(mirror, { recursive: true, force: true });
+        }
       }
     },
 

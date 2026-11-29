@@ -1499,21 +1499,26 @@ specDigest, changes[{address, fingerprint}]}`. Both halves are needed. The spec 
   human was present; that is the surface's job. There is no `--yes` and no `-auto-approve`.
 - **Revert means "converge to the spec of revision N", not "undo apply N+1":** out-of-band
   changes make an inverse delta unknowable. The spec of every revision is snapshotted
-  (content-addressed) into the intent before the apply runs. A revert writes revision N's
-  files back into the spec root to plan from them, refusing `spec_dirty` unless some revision
-  already holds the working spec, and the files stay only if the revert goes on to claim a
-  sequence. Every other ending puts the working spec back as it was: the request for
-  confirmation of step 1, `plan_drifted`, a cancel, a provider that throws. A refusal
-  therefore changes nothing, which is what the contract says a refusal is, and a declined
-  revert needs no backing out. The authority never makes a git commit: after a confirmed
-  revert the restored spec shows up as a working-tree diff for its owner to commit. There is
+  (content-addressed) into the intent before the apply runs. A revert hands revision N's
+  files to the provider, which plans them apart from the working tree (`plan(specRoot,
+  cancel, spec)`; Terraform plans a scratch copy of the root whose non-spec entries are
+  symlinks back into it, and the saved plan still applies from the root). The working tree is
+  written once, by a revert that has claimed its sequence, just before its apply. It refuses
+  `spec_dirty` unless some revision holds the working spec, checked before the plan and again
+  just before the claim, so an edit made while the revert planned is never overwritten. A
+  refusal therefore changes nothing, which is what the contract says a refusal is, and a
+  declined revert needs no backing out. The authority never makes a git commit: after a
+  confirmed revert the restored spec shows up as a working-tree diff for its owner to commit.
+  There is
   no spec before revision 1, so `targetRevision: 0` is `unsupported`; destroy is a separate
   future op. The second step is the first ref again with the token: the token is bound to
   (stack, revert, planHash, stateVersion, targetRevision), so the op names no hash, and a
   plan that moved in between is shown and asked about again, never run.
-- **A plan of revision N (`infra_plan` with `targetRevision`)** restores, plans and puts
-  back the same way, in the stack's lane, and never claims anything. It is how a revert is
-  reviewed without asking for one. A read-only server carries it.
+- **A plan of revision N (`infra_plan` with `targetRevision`)** plans the same way, apart
+  from the working tree, and never claims anything. It is a read: any number of processes can
+  run it at once, a kill in the middle leaves nothing behind, and a dirty working spec does
+  not stop it. It is how a revert is reviewed without asking for one. A read-only server
+  carries it.
 - **`reversible`** is spec-reversible only: a prior revision exists and no change deletes or
   replaces. It is a warning on the confirmation, with the offending addresses in
   `irreversible`; it says nothing about data a deleted resource held.
@@ -1536,9 +1541,13 @@ specDigest, changes[{address, fingerprint}]}`. Both halves are needed. The spec 
 
 Known limits: liveness is judged on one host, so a state dir shared between machines (NFS, a
 synced folder) is not supported; an interrupt asks once and then waits, so a provider that
-ignores SIGINT holds the stack `in_progress` until someone ends it by hand; a server killed
-between a restore (a revert's, or a plan of revision N) and its plan leaves revision N's spec in the working tree (a spec
-some revision holds, so nothing is lost and `ae infra drift` says `pending`); files a spec reads
+ignores SIGINT holds the stack `in_progress` until someone ends it by hand; a revert killed
+after its claim and before its apply leaves revision N's spec in the working tree (a spec its
+own intent holds, and the head is `in_doubt`); an earlier spec that names its own absolute
+path (`abspath(path.module)`, `path.cwd`) would plan the scratch copy, so the Terraform
+provider finds that path in the plan and refuses `plan_failed` instead; two Terraform plans of
+one stack at the same moment contend for its state lock, and the loser is refused
+`plan_failed` (`-lock-timeout=0s`), which changes nothing; files a spec reads
 through `file()`/`templatefile()` are outside the spec digest (their effect still shows in the
 change fingerprints) and outside revert snapshots; a restored `.terraform.lock.hcl` that pins
 different provider versions needs a fresh `ae infra init`; `cockpit-svc` has no provider yet
@@ -2284,18 +2293,14 @@ Found on the way, in the wire, and fixed with a test each:
 
 Not done, and known:
 
-- The working tree is the scratch space of a revert's plan. Planning an earlier revision
-  writes its spec into the working tree and puts the old one back afterwards, and the lane
-  that serialises this is per process. So two processes doing it at once can leave the
-  tree on an old spec after what were refusals or reads; an edit made during the plan is
-  overwritten by the put-back; and a kill between the two leaves the earlier spec in
-  place (drift reports it as pending). The contract text no longer says where the spec is
-  put, so the fix (plan a copy, or a cross-process lock) changes no frozen sentence.
 - One confirm token per stack, and presenting any string spends it. Two clients confirming
   on one stack cancel each other, and a provider whose plan hash is not stable asks for
   ever; the rule tells an unattended client to stop the second time.
 - `headStatus` trusts its own pid without checking the process start time.
 - A dirty working spec is still offered a revert that can only be refused `spec_dirty`.
+- Between the second `spec_dirty` check and the write after the claim there is no lock on
+  the working tree: an edit landing in that window, a few synchronous calls wide, is
+  overwritten. The owner's editor is not under any lock of ours.
 - A session's uri is built from the id in its first line and resolved by its file name.
   The two were equal in 1500 of 1500 transcripts on this machine; nothing enforces it.
 - `output` cannot page: a command that wrote more than the response limit cannot be read
@@ -2303,8 +2308,13 @@ Not done, and known:
 - A rule that contradicts an earlier one passes the gate (finding 23), and "never"
   sentences are not checked against shapes (finding 22).
 
-Next: the working-tree item above, since it is the one place a read can change something;
-then a `cockpit-svc` provider behind the same `InfraProvider` seam, which needs a read-only
+Done since: the working tree is no longer the scratch space of a revert's plan. An earlier
+revision is planned apart from it, so a read never writes it, and two processes, a kill or
+an edit made mid-plan cannot leave it on the wrong spec (tests: plans of an earlier revision
+across processes and kills; a revert edited while it plans; real Terraform refusing a spec
+that names its own absolute path). No frozen sentence changed.
+
+Next: a `cockpit-svc` provider behind the same `InfraProvider` seam, which needs a read-only
 plan verb in `cockpit-svc` first.
 
 1. Ship `core/fold/codex.ts` + `node/codex/{adapter,owner}.ts` (`ordinal === 0`, dual-stream
