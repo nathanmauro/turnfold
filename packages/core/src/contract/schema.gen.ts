@@ -9,7 +9,7 @@ export const CONTRACT_SCHEMA_TEXT: string = String.raw`{
   "description": "The contract between the Agentic Engineer SDK and anything that drives it: every line of ae serve --stdio and every document ae prints with --json. This file is the source. The TypeScript types are checked against it, the server validates requests with it, and the tests validate every response with it. Print it with ae schema.",
   "x-agentic": {
     "schema": "agentic/1",
-    "revision": 1,
+    "revision": 2,
     "profile": [
       "Keywords: type, properties, required, additionalProperties, items, const, enum, oneOf, $ref, pattern, minLength, maxLength, minimum, maximum, description.",
       "type is one JSON type, or [type, \"null\"]. A property is optional or nullable, never both.",
@@ -38,7 +38,8 @@ export const CONTRACT_SCHEMA_TEXT: string = String.raw`{
       "A document printed by ae <verb> --json is the result of the matching method with \"schema\": \"agentic/1\" added (x-agentic.documents).",
       "No name in this contract starts with x-grease-, and none ever will. A server run with grease adds properties with such names to every response object, so a client that is not tolerant fails at once. It accepts them back inside a ref and nowhere else.",
       "A line without ok is not a response. A server writes one only on a connection whose client asked for it, by a means a later revision defines; a client that never asks never reads one.",
-      "A connection speaks agentic/1 unless its hello names another schema that the server speaks. Every line a server writes on an agentic/1 connection carries \"schema\": \"agentic/1\"."
+      "A connection speaks agentic/1 unless its hello names another schema that the server speaks. Every line a server writes on an agentic/1 connection carries \"schema\": \"agentic/1\".",
+      "A result about a stack may carry actions: what the server offers to do next, each invoke effect with a ref the server issued. A client that goes on picks an action whose availability is ok and sends its ref back verbatim; one that starts from infra.status need never write a ref. No issued ref carries confirmToken: adding it is the confirmation, and that is the client's to do. A result without actions offers nothing and rules nothing out."
     ],
     "methods": {
       "hello": {
@@ -1794,6 +1795,13 @@ export const CONTRACT_SCHEMA_TEXT: string = String.raw`{
         "dataOmitted": {
           "type": "boolean",
           "description": "The server left data out to fit its response limit. Read it again with a plan."
+        },
+        "actions": {
+          "type": "array",
+          "description": "What this server offers next for the same stack. After a plan or a drift check that found changes, applying exactly that plan is among them.",
+          "items": {
+            "$ref": "#/$defs/ActionDescriptor"
+          }
         }
       },
       "required": ["outcome"]
@@ -1822,6 +1830,13 @@ export const CONTRACT_SCHEMA_TEXT: string = String.raw`{
         },
         "dataOmitted": {
           "type": "boolean"
+        },
+        "actions": {
+          "type": "array",
+          "description": "What this server offers next for the same stack. When the refusal shows a plan, the apply or revert here names that plan: its ref is the one to send back, with confirmToken added when the refusal carries one.",
+          "items": {
+            "$ref": "#/$defs/ActionDescriptor"
+          }
         }
       },
       "required": ["outcome", "reason"]
@@ -2384,6 +2399,13 @@ export const CONTRACT_SCHEMA_TEXT: string = String.raw`{
       "properties": {
         "status": {
           "$ref": "#/$defs/InfraStackStatus"
+        },
+        "actions": {
+          "type": "array",
+          "description": "What this server offers to do about the stack as it stands: plan it, check it for drift, and revert it to the last revision that applied before the one it is on, when there is one. An apply is offered with the plan it applies, so never here.",
+          "items": {
+            "$ref": "#/$defs/ActionDescriptor"
+          }
         }
       },
       "required": ["status"]
@@ -2671,4 +2693,4 @@ export const CONTRACT_SCHEMA_TEXT: string = String.raw`{
 `;
 
 /** What `ae schema --digest` prints: the sha256 of the schema file. */
-export const CONTRACT_DIGEST = 'sha256:80c8207f412db30f46cf8469e49293a747cbbe7af0f4d563a45cf82a243df7ad';
+export const CONTRACT_DIGEST = 'sha256:5289242fc4e7d797935ed80b56fe8a440588a82607d20da9c9030100c8bf53b2';

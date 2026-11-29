@@ -50,10 +50,15 @@ your file added.
    another try would work) and `result.outcome` (done, refused or failed). Everything else
    explains them and may grow. A refusal that carries `confirmToken` is a question: send the
    same ref again with the token. The token being there is the signal, not the reason.
-4. **Send a ref back as it came.** A ref a server issued goes back with `confirmToken` added and
-   nothing else touched: keep it whole, unknown properties included, and never run the tolerant
-   reader over it (`x-agentic-verbatim`; `vectors/read.json` has the case). A ref for a stack you
-   name yourself you may write: `target` and `op`, plus `stateVersion` for an op that mutates.
+4. **Send a ref back as it came.** `infra.status` and every done or refused result carry
+   `actions`: what the server offers next. Pick one whose `availability.ok` is true and send
+   its `effect.ref` back with `confirmToken` added when you are confirming and nothing else
+   touched: keep it whole, unknown properties included, and never run the tolerant reader over
+   it (`x-agentic-verbatim`; `vectors/read.json` has the case). To show what a ref is about,
+   read a copy. A client that starts from `infra.status` writes no ref at all; one for a stack
+   you name yourself you may still write: `target` and `op`, plus `stateVersion` for an op
+   that mutates. A result without `actions` (a failed one never has them) offers nothing:
+   read `infra.status`.
 5. **Pin the digest.** `hello.contract.digest` is the sha256 of the schema file the server was
    built from. Compare it with the file you were written against.
 6. **Run against `ae serve --stdio --grease`.** It adds a property named `x-grease-…` to every
@@ -82,19 +87,20 @@ directory's real path in every file, in the header, and in every expected respon
 names tools the transcript needs on the `PATH` (skip it when one is missing); `setup` lists
 `ae` invocations to run first; `args` and `env` are for `ae serve --stdio`.
 
-| Step                                          | Meaning                                                                                                   |
-| :-------------------------------------------- | :-------------------------------------------------------------------------------------------------------- |
-| `{"send": {…}, "use": {pointer: name}}`       | Write the object as one line. First set each JSON Pointer in `use` to the value captured under that name. |
-| `{"sendText": "…"}`                           | Write the text as it is. For lines that are not requests.                                                 |
-| `{"sendHex": "…"}`                            | Write these bytes. For input that is not UTF-8.                                                           |
-| `{"write": "path", "text": "…"}`              | Write a file under the fixture root, as an engineer's edit would.                                         |
-| `{"close": true}`                             | Close the server's stdin.                                                                                 |
-| `{"recv": {…}, "ignore": […], "capture": {}}` | Read the next line. It equals `recv` once every pointer in `ignore` is removed from both.                 |
-| `{"exit": n}`                                 | The server writes nothing more and exits with this status.                                                |
+| Step                                          | Meaning                                                                                                                                                    |
+| :-------------------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `{"send": {…}, "use": {pointer: name}}`       | Write the object as one line. First set each JSON Pointer in `use` to a copy of the value captured under that name, shortest pointer first.                |
+| `{"sendText": "…"}`                           | Write the text as it is. For lines that are not requests.                                                                                                  |
+| `{"sendHex": "…"}`                            | Write these bytes. For input that is not UTF-8.                                                                                                            |
+| `{"write": "path", "text": "…"}`              | Write a file under the fixture root, as an engineer's edit would.                                                                                          |
+| `{"close": true}`                             | Close the server's stdin.                                                                                                                                  |
+| `{"recv": {…}, "ignore": […], "capture": {}}` | Read the next line. It equals `recv` once every pointer in `ignore` is removed from both (an array element is set to null, so the rest keep their places). |
+| `{"exit": n}`                                 | The server writes nothing more and exits with this status.                                                                                                 |
 
 Every `send` and `recv` is a line that crossed the pipe when the transcript was recorded, so the
 values behind an `ignore` or a `use` are real ones: a pid, a plan hash, a confirm token.
-`capture` maps a name to a JSON Pointer into the response just read.
+`capture` maps a name to a JSON Pointer into the response just read, and what it keeps is a
+copy of the value as it arrived: a captured ref goes back whole, whatever was ignored in it.
 
 Transcripts are recorded, never written by hand: `node scripts/transcripts.mjs record`, from
 the scenarios in that script. `node scripts/transcripts.mjs check` replays them.

@@ -57,15 +57,36 @@ function recordedExchanges() {
   return exchanges;
 }
 
-/** A response as a client reads it: the envelope, then the result as its method's result. */
-function readResponse(response, method) {
-  const read = readContract('Response', response);
+/**
+ * A response as a client reads it: the envelope, then the result as its method's result.
+ * `forDisplay` reads the refs inside as well, for a copy to compare; the ones a client sends
+ * back are never read.
+ */
+function readResponse(response, method, opts = {}) {
+  const read = readContract('Response', response, opts);
 
   if (read.ok === true && method !== undefined && Object.hasOwn(CONTRACT_METHODS, method)) {
-    read.result = readContract(CONTRACT_METHODS[method].result, response.result);
+    read.result = readContract(CONTRACT_METHODS[method].result, response.result, opts);
   }
 
   return read;
+}
+
+const readToCompare = (response, method) => readResponse(response, method, { forDisplay: true });
+
+/** Every ref a value carries, wherever it is. */
+function refsIn(value) {
+  if (Array.isArray(value)) {
+    return value.flatMap(refsIn);
+  }
+
+  if (value === null || typeof value !== 'object') {
+    return [];
+  }
+
+  const own = value.kind === 'invoke' && value.ref ? [value.ref] : [];
+
+  return [...own, ...Object.values(value).flatMap(refsIn)];
 }
 
 function hasGrease(value) {
@@ -106,12 +127,17 @@ test('reading vectors: the reader agrees with every golden case', () => {
   assert.ok(cases.length >= 15);
 
   for (const item of cases) {
-    assert.deepEqual(readContract(item.def, item.value), item.reads, item.name);
+    // `display` marks a copy read to be shown: the one reading that looks inside a ref.
+    const opts = { forDisplay: item.display === true };
+
+    assert.deepEqual(readContract(item.def, item.value, opts), item.reads, item.name);
 
     // Reading is for values a client accepts, and it settles: reading twice changes nothing.
     assert.deepEqual(checkContract(item.def, item.value), [], item.name);
-    assert.deepEqual(readContract(item.def, item.reads), item.reads, item.name);
+    assert.deepEqual(readContract(item.def, item.reads, opts), item.reads, item.name);
   }
+
+  assert.ok(cases.some((item) => item.display === true));
 });
 
 test('every response a transcript recorded is in the schema, strictly', () => {
@@ -210,6 +236,7 @@ test('reading a response this build fully knows gives it back unchanged', () => 
 test('grease adds what the schema lacks, and a reader never sees it', () => {
   const grease = contractGrease(20261128);
   let greased = 0;
+  let refs = 0;
 
   for (const { response, method } of recordedExchanges()) {
     const def = response.ok ? CONTRACT_METHODS[method].result : 'Response';
@@ -220,12 +247,20 @@ test('grease adds what the schema lacks, and a reader never sees it', () => {
     assert.deepEqual(checkContract(def, oily), []);
     assert.notDeepEqual(checkContract(def, oily, { strict: true }), []);
     assert.deepEqual(stripGrease(oily), plain);
-    assert.deepEqual(readContract(def, oily), plain);
+    assert.deepEqual(readContract(def, oily, { forDisplay: true }), plain);
+
+    // A ref is the one thing a reader leaves as it came, grease and all: it goes back.
+    const kept = refsIn(readContract(def, oily));
+
+    assert.deepEqual(kept, refsIn(oily));
+    assert.ok(kept.every(hasGrease));
 
     greased += 1;
+    refs += kept.length;
   }
 
   assert.ok(greased >= 40);
+  assert.ok(refs >= 20, 'the transcripts carry refs the server issued');
 });
 
 test('grease leaves maps and free-form objects alone, and is a function of its seed', () => {
@@ -280,7 +315,7 @@ for (const transcript of transcripts) {
 
     const result = await runTranscript(transcript, {
       grease: 20261128,
-      read: readResponse,
+      read: readToCompare,
 
       check(response, method) {
         lines += 1;

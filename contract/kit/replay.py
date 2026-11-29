@@ -129,16 +129,20 @@ def pointer_set(document, path, value):
 
 
 def pointer_delete(document, path):
+    """Takes what `path` names out of a comparison. Something that is not there is left alone."""
     keys = pointer_keys(path)
 
     try:
         for key in keys[:-1]:
             document = step_into(document, key)
+
+        if isinstance(document, dict):
+            document.pop(keys[-1], None)
+        elif isinstance(document, list):
+            # An element is blanked, not removed: the ones after it keep their places.
+            document[int(keys[-1])] = None
     except (KeyError, IndexError, ValueError, TypeError):
         return
-
-    if isinstance(document, dict):
-        document.pop(keys[-1], None)
 
 
 # --------------------------------------------------------------------------------------
@@ -320,23 +324,27 @@ class Contract:
 
     # ---- reading ----
 
-    def read(self, name, value):
-        """`value` as a client of this schema understands it. See vectors/read.json."""
-        return self._read({"$ref": REF_PREFIX + name}, value)
+    def read(self, name, value, display=False):
+        """`value` as a client of this schema understands it. See vectors/read.json.
 
-    def _read(self, node, value):
+        `display` reads inside a value that is sent back, too. What comes out is a copy to
+        show or compare; the value to send back is the one that came.
+        """
+        return self._read({"$ref": REF_PREFIX + name}, value, display)
+
+    def _read(self, node, value, display):
         node = self.resolve(node)
 
         # A value that is sent back (a ref) is kept whole: taking off what a newer server
         # put in it would make it a different request.
-        if node.get("x-agentic-verbatim") is True:
+        if node.get("x-agentic-verbatim") is True and not display:
             return value
 
         if "oneOf" in node:
             choice = self.choose(node, value)
 
             if choice[0] == "member":
-                return self._read(choice[1], value)
+                return self._read(choice[1], value, display)
 
             return {choice[1]: choice[2]} if choice[0] == "unknown" else value
 
@@ -350,7 +358,7 @@ class Contract:
         if isinstance(value, list):
             items = node.get("items")
 
-            return [self._read(items, item) for item in value] if items else value
+            return [self._read(items, item, display) for item in value] if items else value
 
         if not isinstance(value, dict):
             return value
@@ -367,19 +375,19 @@ class Contract:
 
         for key, entry in value.items():
             if properties is not None and key in properties:
-                read[key] = self._read(properties[key], entry)
+                read[key] = self._read(properties[key], entry, display)
             elif entry_schema is not None:
-                read[key] = self._read(entry_schema, entry)
+                read[key] = self._read(entry_schema, entry, display)
 
         return read
 
-    def read_response(self, response, method):
+    def read_response(self, response, method, display=False):
         """A response line as a client reads it: the envelope, then the result by method."""
-        read = self.read("Response", response)
+        read = self.read("Response", response, display)
         result_def = self.result_def(method) if method else None
 
         if read.get("ok") is True and result_def is not None:
-            read["result"] = self.read(result_def, response["result"])
+            read["result"] = self.read(result_def, response["result"], display)
 
         return read
 
@@ -406,7 +414,7 @@ def check_validate_case(contract, case):
 
 
 def check_read_case(contract, case):
-    read = contract.read(case["def"], case["value"])
+    read = contract.read(case["def"], case["value"], case.get("display", False))
 
     if not same(read, case["reads"]):
         raise Failure("read as %s" % json.dumps(read))
@@ -554,8 +562,10 @@ class Replay:
     def step_send(self, step):
         request = json.loads(json.dumps(step["send"]))
 
-        for path, name in step.get("use", {}).items():
-            pointer_set(request, path, self.variables[name])
+        # Shortest pointer first: a whole ref is in place before a token is added to it. A
+        # copy each time, so what was captured stays as it arrived for the next use.
+        for path, name in sorted(step.get("use", {}).items(), key=lambda use: len(use[0])):
+            pointer_set(request, path, json.loads(json.dumps(self.variables[name])))
 
         self.methods[json.dumps(request["id"])] = request["method"]
         self.write(json.dumps(request).encode() + b"\n")
@@ -588,13 +598,20 @@ class Replay:
         self.hold_to_schema(response, method)
 
         for name, path in step.get("capture", {}).items():
-            self.variables[name] = pointer_get(response, path)
+            # A copy: the comparison below takes ignored values out of the response, and what
+            # was captured has to go back exactly as it arrived.
+            try:
+                self.variables[name] = json.loads(json.dumps(pointer_get(response, path)))
+            except (KeyError, IndexError, ValueError, TypeError):
+                raise Failure("nothing to capture at %s in %s" % (path, json.dumps(response)))
 
         expected = self.real(step["recv"])
 
+        # Compared as a client sees it. The refs inside are read too, on this copy only: the
+        # ones captured above are whole, and those are the ones that go back.
         if not self.options.exact:
-            response = self.contract.read_response(response, method)
-            expected = self.contract.read_response(expected, method)
+            response = self.contract.read_response(response, method, display=True)
+            expected = self.contract.read_response(expected, method, display=True)
 
         for path in step.get("ignore", []):
             pointer_delete(response, path)

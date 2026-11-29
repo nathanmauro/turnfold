@@ -23,7 +23,24 @@ import {
  * What comes out of a conforming response passes the strict validator, except where a cut
  * down union member or a verbatim value stands. Reading is not validating: check the line
  * first.
+ *
+ * A client still shows what a ref is about, and for that it reads a copy of one like
+ * anything else (`forDisplay`). The copy is for looking at. The one that goes back is the
+ * one that came.
  */
+
+export interface ReadOptions {
+  /**
+   * Read inside verbatim values too. What comes out is a copy to show or compare, never the
+   * value to send back.
+   */
+  readonly forDisplay?: boolean;
+}
+
+interface Reading {
+  readonly schema: ContractSchema;
+  readonly forDisplay: boolean;
+}
 
 type Nodes = Readonly<Record<string, SchemaNode>>;
 
@@ -75,18 +92,18 @@ export function chooseMember(
   return member ? { kind: 'member', member } : { kind: 'unknown', discriminator, tag };
 }
 
-function readNode(schema: ContractSchema, at: SchemaNode, value: unknown): unknown {
-  const node = resolveNode(schema, at);
+function readNode(reading: Reading, at: SchemaNode, value: unknown): unknown {
+  const node = resolveNode(reading.schema, at);
 
-  if (node['x-agentic-verbatim'] === true) {
+  if (node['x-agentic-verbatim'] === true && !reading.forDisplay) {
     return value;
   }
 
   if (Array.isArray(node['oneOf'])) {
-    const choice = chooseMember(schema, node, value);
+    const choice = chooseMember(reading.schema, node, value);
 
     if (choice.kind === 'member') {
-      return readNode(schema, choice.member, value);
+      return readNode(reading, choice.member, value);
     }
 
     return choice.kind === 'unknown' ? { [choice.discriminator]: choice.tag } : value;
@@ -101,24 +118,24 @@ function readNode(schema: ContractSchema, at: SchemaNode, value: unknown): unkno
   }
 
   if (Array.isArray(value)) {
-    return readArray(schema, node, value);
+    return readArray(reading, node, value);
   }
 
   if (isObject(value)) {
-    return readObject(schema, node, value);
+    return readObject(reading, node, value);
   }
 
   return value;
 }
 
-function readArray(schema: ContractSchema, node: SchemaNode, value: unknown[]): unknown[] {
+function readArray(reading: Reading, node: SchemaNode, value: unknown[]): unknown[] {
   const items = node['items'] as SchemaNode | undefined;
 
-  return items ? value.map((item) => readNode(schema, items, item)) : value;
+  return items ? value.map((item) => readNode(reading, items, item)) : value;
 }
 
 function readObject(
-  schema: ContractSchema,
+  reading: Reading,
   node: SchemaNode,
   value: Record<string, unknown>
 ): Record<string, unknown> {
@@ -135,9 +152,9 @@ function readObject(
 
   for (const [key, entry] of Object.entries(value)) {
     if (properties && Object.hasOwn(properties, key)) {
-      read[key] = readNode(schema, properties[key], entry);
+      read[key] = readNode(reading, properties[key], entry);
     } else if (entrySchema) {
-      read[key] = readNode(schema, entrySchema, entry);
+      read[key] = readNode(reading, entrySchema, entry);
     }
   }
 
@@ -145,6 +162,13 @@ function readObject(
 }
 
 /** Reads `value` as the definition named `def`, the way a client of the contract must. */
-export function readContractValue(schema: ContractSchema, def: string, value: unknown): unknown {
-  return readNode(schema, { $ref: `#/$defs/${def}` }, value);
+export function readContractValue(
+  schema: ContractSchema,
+  def: string,
+  value: unknown,
+  opts: ReadOptions = {}
+): unknown {
+  const reading: Reading = { schema, forDisplay: opts.forDisplay === true };
+
+  return readNode(reading, { $ref: `#/$defs/${def}` }, value);
 }

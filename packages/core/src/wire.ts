@@ -1,4 +1,4 @@
-import type { ActionRef, ExecuteResult, MutatingOpKind } from './actions.js';
+import type { ActionDescriptor, ActionRef, ExecuteResult, MutatingOpKind } from './actions.js';
 import type { InfraPlanChange, SchemaVersion } from './model.js';
 
 /**
@@ -179,4 +179,6 @@ export interface InfraStackStatus {
 
 export interface InfraStatusResult {
   readonly status: InfraStackStatus;
+  /** What the surface that answered offers to do about the stack as it stands. */
+  readonly actions?: readonly ActionDescriptor[];
 }

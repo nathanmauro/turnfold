@@ -9,7 +9,12 @@ import {
   makeStackUri,
   sanitizeDisplayText,
 } from '@agentic-sdk/core';
-import { type Authority, createAuthority, stackStatusView } from '@agentic-sdk/node';
+import {
+  type Authority,
+  createAuthority,
+  stackStatusResult,
+  withNextActions,
+} from '@agentic-sdk/node';
 import type { CliIo } from './cli.js';
 
 /**
@@ -251,6 +256,10 @@ export async function runInfraCli(
   const authority = opts.authority ?? createAuthority({ surface: 'cli' });
   const control = { cancel: opts.cancel, interrupt: opts.interrupt };
 
+  // The result as `execute` returns it over the wire: with the actions that follow from it.
+  const execute = async (ref: ActionRef): Promise<ExecuteResult> =>
+    withNextActions(authority, ref, await authority.execute(ref, control));
+
   try {
     if (verb === 'init') {
       const stack = values.get('stack');
@@ -289,7 +298,7 @@ export async function runInfraCli(
       }
 
       if (json) {
-        emitJson(io, { status: stackStatusView(status) });
+        emitJson(io, stackStatusResult(status));
 
         return INFRA_EXIT.ok;
       }
@@ -314,7 +323,7 @@ export async function runInfraCli(
 
     if (verb === 'plan') {
       const ref = makeRef('infraPlan', stack, { op: 'infra_plan' }, 0);
-      const result = await authority.execute(ref, control);
+      const result = await execute(ref);
 
       if (result.outcome !== 'done') {
         return reportFailure(io, json, result, () => '');
@@ -347,7 +356,7 @@ export async function runInfraCli(
 
     if (verb === 'drift') {
       const ref = makeRef('infraDrift', stack, { op: 'infra_drift' }, 0);
-      const result = await authority.execute(ref, control);
+      const result = await execute(ref);
 
       if (result.outcome !== 'done') {
         return reportFailure(io, json, result, () => '');
@@ -420,7 +429,7 @@ export async function runInfraCli(
           `--plan ${plan.planHash} --confirm ${token}`;
       }
 
-      const result = await authority.execute(ref, control);
+      const result = await execute(ref);
 
       if (result.outcome !== 'done') {
         const code = reportFailure(io, json, result, confirmArgv);
@@ -457,8 +466,12 @@ export async function runInfraCli(
 
       io.stdout(`${done} ${stack} as revision ${receipt.seq} (+${add} ~${change} -${destroy}).\n`);
 
-      if (receipt.seq > 1) {
-        io.stdout(`Undo: ae infra revert ${stack} --to ${receipt.seq - 1} --at ${receipt.seq}\n`);
+      // The revert the result offers goes to the last revision that applied, which is not
+      // always the one before this.
+      const undo = result.actions?.find((action) => action.id === 'infraRevert')?.effect;
+
+      if (undo?.kind === 'invoke') {
+        io.stdout(`Undo: ${undo.cliArgv.join(' ')}\n`);
       }
 
       return INFRA_EXIT.ok;

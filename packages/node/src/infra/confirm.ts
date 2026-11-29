@@ -59,18 +59,26 @@ export function mintConfirmToken(
   return token;
 }
 
+/** The outstanding token, presented and so spent. What it was minted for is still to check. */
+export interface PresentedToken {
+  readonly bind: string;
+  readonly mintedAtMs: number;
+  readonly presentedAtMs: number;
+}
+
 /**
- * Consumes the outstanding token and returns a proof when `token` was it, unexpired, for
- * exactly `binding`; null otherwise. The successful unlink is the consume: presenting any
- * token burns the outstanding one whatever happens next, and of two racing callers only one
- * can win the unlink.
+ * Spends the outstanding token and returns it when `token` was it and unexpired; null
+ * otherwise. The successful unlink is the spend: presenting any token burns the outstanding
+ * one whatever happens next, and of two racing callers only one can win the unlink.
+ *
+ * Presenting is apart from proving so that a token can be spent before the plan it has to
+ * match exists: see `confirmProof`.
  */
-export function consumeConfirmToken(
+export function presentConfirmToken(
   dir: string,
   token: string,
-  binding: ConfirmBinding,
   nowMs: number
-): ConfirmProof | null {
+): PresentedToken | null {
   const file = join(dir, CONFIRM_FILE);
 
   if (!existsSync(file)) {
@@ -93,9 +101,33 @@ export function consumeConfirmToken(
     return null;
   }
 
-  if (stored.bind !== bindingDigest(binding) || nowMs >= stored.expiresAtMs) {
+  if (nowMs >= stored.expiresAtMs) {
     return null;
   }
 
-  return { mintedAtMs: stored.mintedAtMs ?? nowMs, consumedAtMs: nowMs };
+  return { bind: stored.bind, mintedAtMs: stored.mintedAtMs ?? nowMs, presentedAtMs: nowMs };
+}
+
+/** The proof a presented token gives for `binding`, or null when it was minted for another. */
+export function confirmProof(
+  presented: PresentedToken,
+  binding: ConfirmBinding
+): ConfirmProof | null {
+  if (presented.bind !== bindingDigest(binding)) {
+    return null;
+  }
+
+  return { mintedAtMs: presented.mintedAtMs, consumedAtMs: presented.presentedAtMs };
+}
+
+/** Spends the outstanding token and returns a proof when it was `token`, for exactly `binding`. */
+export function consumeConfirmToken(
+  dir: string,
+  token: string,
+  binding: ConfirmBinding,
+  nowMs: number
+): ConfirmProof | null {
+  const presented = presentConfirmToken(dir, token, nowMs);
+
+  return presented ? confirmProof(presented, binding) : null;
 }

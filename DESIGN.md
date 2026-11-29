@@ -401,7 +401,8 @@ One JSON object per line in each direction, UTF-8, split on `0x0A`:
 - **Limits** (reported by `hello`): request lines up to 1 MiB, 64 requests accepted and not yet
   answered, response lines up to 8 MiB. A larger read result is `result_too_large`, naming
   `limit` as the way out. An `execute` result must always arrive, so one that is too large is
-  sent without its `data` and with `dataOmitted: true`: the plan can be read again, the
+  sent without its `data` and with `dataOmitted: true`, and if that is still too large,
+  without its `actions` as well: a plan and what a stack offers can be read again, the
   confirm token and the receipt cannot. When 64 requests are in flight, or 8 MiB of responses
   are unwritten, the server stops reading. It never drops a request or a response.
 - **Order.** Requests are dispatched in arrival order. Reads answer in that order; `execute`
@@ -487,6 +488,8 @@ reports are one thing.
   node, so a keyword it has no rule for (`minItems`, `format`, `allOf`) is a change and not
   a blind spot. A file that differs at all from a frozen one must carry a higher revision,
   which is what keeps "one revision, one digest" true for a reworded description too.
+  Revision 2 is the first to go through the gate: three optional `actions` properties and
+  one rule, with the frozen revision 1 file untouched. It is not frozen yet.
   Constraints are frozen in both directions on purpose:
   loosening one breaks the peer that validates, tightening one breaks the peer that writes,
   and which is which depends on whether the shape sits in a request or a response. A rule
@@ -504,9 +507,24 @@ experimental` (17 of 120: the session ops, slots, non-root lineage, the approval
   added taken off is a different request, and the strict server would accept it and act on
   the default. `ActionRef` is marked `x-agentic-verbatim`, and both readers (TypeScript and
   Python) leave such a value whole.
-- **A client may write a ref for a stack it names itself.** No server issues refs for the
-  infra ops yet, so the contract says what one is: `target` and `op` are the whole of it,
-  and a mutating op also carries the `stateVersion` the client last read. Without it the op
+- **The server issues the refs (revision 2, slice 5).** `infra.status` and every `done` or
+  `refused` result of `execute` carry optional `actions`: what the server offers next for
+  the stack, each an `ActionDescriptor` whose `invoke` effect holds the ref to send back.
+  After a plan or a drift check that found changes, the apply among them names exactly that
+  plan; after a refusal that shows a plan, the apply or revert names the plan shown, and it
+  is the ref the token goes on. An apply is offered only for a plan that changes something
+  and was made at the state the ledger is in; a revert goes to the last revision that
+  applied before the current one (`revertTargetOf`); an op the server was not spawned to
+  carry is listed with `availability: { ok: false, reason: 'unsupported' }`, and a mutating
+  one is `owned_elsewhere` while another writer holds the stack. No issued ref carries
+  `confirmToken`: adding it is the confirmation. A `failed` result carries none, so the
+  ledger is asked (`infra.status`). The actions are advice, resolved by pure functions in
+  core (`resolveStackActions`) and attached by the surface (`withNextActions`,
+  `stackStatusResult` in `@agentic-sdk/node`); every ref goes through every gate when it
+  comes back. `ae infra ... --json` prints the same documents, so each action's `cliArgv`
+  is the next command line for a surface that can only spawn.
+- **A client may still write a ref for a stack it names itself.** `target` and `op` are the
+  whole of it, and a mutating op also carries the `stateVersion` the client last read. Without it the op
   is refused `stale_state`: saying nothing is not saying "latest". `actionId`, `subject` and
   `argsHash` are display fields of a server-issued ref and optional.
 - **The tolerant reader is a function, not advice.** `readContract(def, value)`
@@ -528,9 +546,10 @@ handed, and nothing in it depends on the TypeScript (`contract/README.md` is its
 - **Transcripts.** `transcripts/*.ndjson`: ten conversations recorded from the real binary
   by `scripts/transcripts.mjs record`, never written by hand. Reads, errors that keep the
   connection, each fault that ends it (exit 65, `id: null` last), a read-only server, and
-  the infra lifecycle on real Terraform: plan, apply refused without the token, apply,
-  the same ref refused as stale, drift, an edit to the spec, apply, revert; and an apply
-  that Terraform fails. A step is a
+  the infra lifecycle on real Terraform, driven through the refs the server issues: plan,
+  apply refused without the token, apply, the same ref refused as stale, drift, an edit to
+  the spec, apply, revert; and an apply that Terraform fails, by a client that writes its
+  own refs. A step is a
   line sent, a line expected (with the JSON Pointers that differ between runs listed, and
   the ones a later request needs captured), a file written, end of input, or the exit code.
 - **A second-language client.** `kit/replay.py`, Python standard library only, about 700
@@ -1091,7 +1110,14 @@ export type ExecuteData = InfraPlanArtifact | InfraDriftReport; // tagged by `ki
 // exactly when something was claimed.
 export type ExecuteResult =
   // The op ran. A read, or an apply that found nothing to change, has no receipt.
-  | { outcome: 'done'; receipt?: Receipt; data?: ExecuteData; dataOmitted?: boolean }
+  // `actions`: what the surface that answered offers next, as refs to send back verbatim.
+  | {
+      outcome: 'done';
+      receipt?: Receipt;
+      data?: ExecuteData;
+      dataOmitted?: boolean;
+      actions?: ActionDescriptor[];
+    }
   // Nothing was claimed and nothing ran. Never a receipt.
   | {
       outcome: 'refused';
@@ -1100,6 +1126,7 @@ export type ExecuteResult =
       confirmToken?: string; // with needs_confirmation
       data?: ExecuteData; // the plan as it is now, with needs_confirmation and plan_drifted
       dataOmitted?: boolean;
+      actions?: ActionDescriptor[]; // the apply or revert here names the plan in `data`
     }
   // Something was claimed and then went wrong. Some of it may have taken effect.
   | { outcome: 'failed'; reason: 'apply_failed'; receipt: Receipt; detail: string };
@@ -1134,6 +1161,17 @@ export declare function resolveInfraActions(
   plan: InfraPlanArtifact,
   opts?: { runtime?: ReadonlySet<RuntimeCap>; revertTo?: number }
 ): ActionDescriptor[];
+
+// What can be done about a stack as its ledger stands: what a server puts in `actions`.
+export declare function resolveStackActions(
+  status: InfraStackStatus,
+  opts?: {
+    runtime?: ReadonlySet<RuntimeCap>;
+    plan?: InfraPlanArtifact; // of the working spec; offered for apply when it changes something
+    revert?: { targetRevision: number; inversePlanHash?: string };
+  }
+): ActionDescriptor[];
+export declare function revertTargetOf(status: InfraStackStatus): number | undefined;
 
 // @agentic-sdk/node — the ONLY place execution authority lives
 export interface Authority {
@@ -1209,7 +1247,7 @@ gates, in this order:
 | G1   | The stack is registered server-side (`ae infra init`). The wire names a stack id, never a provider or path.                                                        | `unsupported`                          |
 | G2   | No other writer is mid-apply: not this process, not another, not a provider that outlived its writer. A sequence left `in_doubt` gets an `unknown` outcome first.  | `owned_elsewhere`                      |
 | G3   | `ref.stateVersion` equals the sequence of the last ledger intent (not the last success: failed and crashed applies move live state too).                           | `stale_state`                          |
-| G4   | A presented `confirmToken` is consumed (unlinked) before anything else, so it is spent whatever happens next.                                                      | (falls to G5)                          |
+| G4   | A presented `confirmToken` is spent (unlinked) before anything else, whatever happens next. What it was minted for is compared at G6, against the fresh plan.      | (falls to G5)                          |
 | G5   | Plan again, with the spec digest read before and after the provider runs. The fresh `planHash` must equal the one in the op. A stored plan file is never trusted.  | `plan_drifted` + the plan as it is now |
 | G6   | An empty plan returns `ok` and leaves no ledger record. Without a valid token for exactly this (stack, op kind, planHash, stateVersion, targetRevision), mint one. | `needs_confirmation` + `confirmToken`  |
 | X    | The last moment a cancel counts. A caller that went away while the plan ran gets no intent written in its name.                                                    | `cancelled`                            |
@@ -1810,10 +1848,34 @@ re-cut, the verbatim vector, and passed once its reader learned the mark. Transc
 send refs as a client writes them (`target`, `op`, `stateVersion`), name a session by uri,
 and show an apply with no `stateVersion` refused on real Terraform.
 
-Next: server-issued refs for the infra ops (`actions` on a plan and on `infra.status`, from
-`resolveInfraActions`), which is what lets a greased server refuse a ref that came back
-rebuilt; then a `cockpit-svc` provider behind the same `InfraProvider` seam, which needs a
-read-only plan verb in `cockpit-svc` first.
+**Slice 5 (2026-11-29, branch `slice-3`): the server issues the refs, as revision 2.**
+`actions` on `infra.status` and on `done` and `refused` results (§3.3.2). The lifecycle
+transcript is now a client that writes no ref: it starts from the status and sends back
+what each result offers, adding only the token. Found on the way:
+
+- "Send the same ref again with the token" was false for a revert, whose second step had to
+  add `inversePlanHash`: the same ref with the token was asked again for ever. The token is
+  now spent on presentation and compared with the fresh plan, so the rule holds for every
+  op, and a plan that moved in between is asked about again, never run.
+- A transcript `ignore` of an array element meant a hole in JavaScript and nothing in
+  Python. It blanks the element in both. Values captured from a response are copies, and
+  `use` sets shorter pointers first, so a whole ref is in place before the token is added.
+- Comparing as a client reads cannot look inside a ref the reader leaves whole. Both readers
+  gained a display read (a copy to show or compare, never the one sent back), with a vector.
+- An execute result that is too large now sheds `data`, then `actions`, and still arrives.
+- `Undo:` after an apply named the sequence before it even when that one had failed. It is
+  the revert the result offers.
+
+A second Logos red-team of the re-cut revision 1 came back the same night with four
+blockers that can only be fixed before revision 1 is final (the revert confirm flow, which
+this slice half-fixed in behaviour; unpromised shapes inside promised ones; verbatim being
+unenforceable without a seal; selectors that cannot address what the server hands out) and
+eleven lesser findings. None is folded in yet: revision 1 is not final until they are.
+
+Next: fold the second red-team into revision 1 and re-cut it, carrying the same edits into
+revision 2; then a greased server that refuses a ref it issued when it comes back without
+its grease; then a `cockpit-svc` provider behind the same `InfraProvider` seam, which needs
+a read-only plan verb in `cockpit-svc` first.
 
 1. Ship `core/fold/codex.ts` + `node/codex/{adapter,owner}.ts` (`ordinal === 0`, dual-stream
    `call_id` dedupe, observational `lsof`/IPC probe).

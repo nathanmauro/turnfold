@@ -6,6 +6,7 @@ import {
   MUTATING_OPS,
   type MutatingOpKind,
   OP_TABLE,
+  type RuntimeCap,
   SCHEMA_VERSION,
   WIRE_METHODS,
   type WireErrorCode,
@@ -13,6 +14,7 @@ import {
   type WireHello,
   type WireId,
   type WireLimits,
+  isOpKind,
 } from '@agentic-sdk/core';
 import {
   CONTRACT_DIGEST,
@@ -27,10 +29,12 @@ import {
 import {
   type Authority,
   ClaudeTranscriptAdapter,
+  INFRA_RUNTIME,
   TailCursorCache,
   createAuthority,
   processStartTime,
-  stackStatusView,
+  stackStatusResult,
+  withNextActions,
 } from '@agentic-sdk/node';
 import type { CliIo } from './cli.js';
 import {
@@ -137,8 +141,11 @@ interface Method {
    */
   admit?(params: Params): void;
   run(params: Params): unknown | Promise<unknown>;
-  /** A smaller form of a result too large to send, for a method that must always answer. */
-  slim?(result: unknown): unknown;
+  /**
+   * Smaller forms of a result too large to send, each smaller than the one before, for a
+   * method that must always answer. The first that fits is sent.
+   */
+  slim?(result: unknown): readonly unknown[];
 }
 
 type QueueItem =
@@ -174,15 +181,24 @@ function checkParams(method: string, raw: unknown): Params {
   return params as Params;
 }
 
-/** An execute result must always arrive: when it is too large, its `data` stays behind. */
-function withoutData(result: unknown): unknown {
-  if (!isPlainObject(result) || !('data' in result)) {
-    return result;
+/**
+ * An execute result must always arrive. When it is too large its `data` stays behind, and
+ * if that is not enough its `actions` do too: a plan and what a stack offers can be read
+ * again, a confirm token and a receipt cannot.
+ */
+function slimExecuteResult(result: unknown): readonly unknown[] {
+  if (!isPlainObject(result)) {
+    return [];
   }
 
-  const { data: _data, ...rest } = result;
+  const { data, ...withoutData } = result;
+  const { actions: _actions, ...bare } = withoutData;
+  const mark = data === undefined ? {} : { dataOmitted: true };
 
-  return { ...rest, dataOmitted: true };
+  return [
+    { ...withoutData, ...mark },
+    { ...bare, ...mark },
+  ];
 }
 
 /** Splits a byte stream on 0x0A. Bytes are decoded per line, never across a chunk edge. */
@@ -319,6 +335,14 @@ export function serve(opts: ServeOptions): ServeHandle {
   const authority = opts.authority ?? createAuthority({ surface: 'serve-stdio' });
   const grease = opts.grease === undefined ? undefined : contractGrease(opts.grease);
 
+  // What this server can be asked to run, for the actions it offers: every read-only op, and
+  // the mutating ones its parent allowed. An action for anything else is shown as unavailable.
+  const offers: ReadonlySet<RuntimeCap> = new Set(
+    [...INFRA_RUNTIME].filter(
+      (cap) => isOpKind(cap) && (OP_TABLE[cap].safety.readOnly || allow.has(cap))
+    )
+  );
+
   const adapter = new ClaudeTranscriptAdapter({
     roots: opts.roots,
     cursors: opts.readCache === false ? undefined : new TailCursorCache(),
@@ -380,8 +404,12 @@ export function serve(opts: ServeOptions): ServeHandle {
 
     let line = encode(result);
 
-    if (!fits(line) && slim) {
-      line = encode(slim(result));
+    for (const smaller of slim && !fits(line) ? slim(result) : []) {
+      line = encode(smaller);
+
+      if (fits(line)) {
+        break;
+      }
     }
 
     if (!fits(line)) {
@@ -480,7 +508,7 @@ export function serve(opts: ServeOptions): ServeHandle {
             throw new WireProblem('not_found', `Unknown stack: ${stack}`);
           }
 
-          return { status: stackStatusView(status) };
+          return stackStatusResult(status, offers);
         },
       },
     ],
@@ -489,14 +517,20 @@ export function serve(opts: ServeOptions): ServeHandle {
       {
         admit: (params) => checkPermitted(params['ref'] as ActionRef),
 
-        // The authority checks the ref again itself; it trusts none of it.
-        run: (params): Promise<ExecuteResult> =>
-          authority.execute(params['ref'] as ActionRef, {
+        // The authority checks the ref again itself; it trusts none of it. What it answers
+        // goes out with the refs this server would take next.
+        run: async (params): Promise<ExecuteResult> => {
+          const ref = params['ref'] as ActionRef;
+
+          const result = await authority.execute(ref, {
             cancel: cancel.signal,
             interrupt: interrupt.signal,
-          }),
+          });
 
-        slim: withoutData,
+          return withNextActions(authority, ref, result, offers);
+        },
+
+        slim: slimExecuteResult,
       },
     ],
   ]);

@@ -243,3 +243,51 @@ test('the ae entry point routes infra verbs and still serves the read verbs', as
   assert.match(out, /ae sessions/);
   assert.match(out, /ae infra plan <stack>/);
 });
+
+test('a surface that can only spawn: every step is the command line an action carried', async (t) => {
+  const { ae, specRoot, liveDir } = makeCli(t);
+
+  await ae('init', '--stack', 'demo', '--provider', 'fake', '--spec', specRoot);
+
+  /** Runs the command line of the action named `id` in the last document, plus `extra`. */
+  const follow = (document, id, ...extra) => {
+    const action = document.actions.find((entry) => entry.id === id);
+
+    assert.ok(action, `${id} is offered`);
+    assert.deepEqual(action.effect.cliArgv.slice(0, 2), ['ae', 'infra']);
+
+    return ae(...action.effect.cliArgv.slice(2), ...extra, '--json');
+  };
+
+  // The log is where a caller with nothing but a stack name starts.
+  const log = (await ae('log', 'demo', '--json')).json;
+  const plan = (await follow(log, 'infraPlan')).json;
+  const asked = (await follow(plan, 'infraApply')).json;
+
+  assert.equal(asked.reason, 'needs_confirmation');
+
+  const applied = await follow(asked, 'infraApply', '--confirm', asked.confirmToken);
+
+  assert.equal(applied.code, 0);
+  assert.equal(applied.json.receipt.seq, 1);
+
+  writeSpec(specRoot, { 'a.txt': '1', 'b.txt': 'x' });
+
+  const drift = await follow(applied.json, 'infraDrift');
+
+  assert.equal(drift.code, 5);
+
+  const askedAgain = (await follow(drift.json, 'infraApply')).json;
+  const second = (await follow(askedAgain, 'infraApply', '--confirm', askedAgain.confirmToken))
+    .json;
+
+  assert.equal(second.receipt.seq, 2);
+
+  // The refused revert carries the command line that names its plan. The token completes it.
+  const revertAsked = (await follow(second, 'infraRevert')).json;
+  const reverted = await follow(revertAsked, 'infraRevert', '--confirm', revertAsked.confirmToken);
+
+  assert.equal(reverted.code, 0);
+  assert.equal(reverted.json.receipt.op, 'infra_revert');
+  assert.deepEqual(readLive(liveDir), { 'a.txt': '1' });
+});

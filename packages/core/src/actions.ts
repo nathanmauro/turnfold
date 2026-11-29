@@ -13,6 +13,7 @@ import type {
 import { redactForEgress, sanitizeDisplayText } from './sanitize.js';
 import { makeStackUri } from './uri.js';
 import type { CommandView, OutputView } from './view.js';
+import type { InfraStackStatus } from './wire.js';
 
 export type ActionId =
   | 'copyCommand'
@@ -248,6 +249,8 @@ export interface ExecuteDone {
   readonly data?: ExecuteData;
   /** The transport left `data` out to fit its response limit. Ask again with a read. */
   readonly dataOmitted?: boolean;
+  /** What the surface that answered offers next for the same target. See `resolveStackActions`. */
+  readonly actions?: readonly ActionDescriptor[];
 }
 
 /** Nothing was claimed and nothing ran. A refusal never carries a receipt. */
@@ -258,6 +261,11 @@ export interface ExecuteRefusal {
   readonly confirmToken?: string;
   readonly data?: ExecuteData;
   readonly dataOmitted?: boolean;
+  /**
+   * What the surface that answered offers next. When the refusal shows a plan, the apply or
+   * revert here names that plan: it is the ref to send back, with `confirmToken` added.
+   */
+  readonly actions?: readonly ActionDescriptor[];
 }
 
 export type FailureCode = 'apply_failed';
@@ -769,89 +777,192 @@ export interface ResolveInfraActionsOptions {
   readonly revertTo?: number;
 }
 
-function infraRef(actionId: ActionId, plan: InfraPlanArtifact, op: Op): ActionRef {
-  const target: InvokeTarget = { kind: 'stack', stack: plan.stack };
+/** A revert to offer: where to, and the plan it must run once that plan has been shown. */
+export interface RevertOffer {
+  /** Ledger revision whose spec the stack converges to. */
+  readonly targetRevision: number;
+  /** Hash of the plan a first revert step returned. With it, the ref is the one to confirm. */
+  readonly inversePlanHash?: string;
+}
+
+export interface ResolveStackActionsOptions {
+  readonly runtime?: ReadonlySet<RuntimeCap>;
+  /**
+   * A plan of the working spec. Applying it is offered when it would change something and it
+   * was made at the state the stack is in. Never the plan a revert showed: that one is of a
+   * spec that is not in the working tree, and belongs in `revert`.
+   */
+  readonly plan?: InfraPlanArtifact;
+  /** The revert to offer. Default: back to `revertTargetOf(status)`, when there is one. */
+  readonly revert?: RevertOffer;
+}
+
+type InfraOp = Extract<Op, { op: `infra_${string}` }>;
+
+/** Everything the four infra descriptors are built from. */
+interface InfraOffer {
+  readonly stack: string;
+  readonly stateVersion: number;
+  readonly runtime: ReadonlySet<RuntimeCap>;
+  /** Another writer holds the stack: nothing that mutates can be offered until it is done. */
+  readonly busy: boolean;
+  readonly plan?: InfraPlanArtifact;
+  readonly revert?: RevertOffer;
+}
+
+function infraRef(offer: InfraOffer, actionId: ActionId, op: Op): ActionRef {
+  const target: InvokeTarget = { kind: 'stack', stack: offer.stack };
 
   return {
     actionId,
-    subject: { kind: 'stack', uri: makeStackUri(plan.stack) },
+    subject: { kind: 'stack', uri: makeStackUri(offer.stack) },
     target,
     op,
-    stateVersion: plan.stateVersion,
+    stateVersion: offer.stateVersion,
     argsHash: hashArgs(JSON.stringify({ target, op })),
   };
 }
 
 /**
- * Resolves the Infrastructure-as-Code actions (Invariant #13) for one plan. Apply binds the
- * plan's exact `planHash` and `stateVersion`. Every `cliArgv` goes through `ae infra`, never a
- * raw provider binary: advertising the imperative bypass would contradict the invariant.
+ * The descriptors for one stack, in the order a surface shows them. Every `cliArgv` goes
+ * through `ae infra`, never a raw provider binary: advertising the imperative bypass would
+ * contradict Invariant #13.
+ */
+function infraActions(offer: InfraOffer): ActionDescriptor[] {
+  const { stack, plan, revert } = offer;
+  const subject: ActionSubject = { kind: 'stack', uri: makeStackUri(stack) };
+  const at = String(offer.stateVersion);
+
+  // An infra op and the runtime capability to run it carry one name.
+  const availabilityFor = (op: InfraOp['op']): ActionAvailability => {
+    if (!offer.runtime.has(op)) {
+      return { ok: false, reason: 'unsupported' };
+    }
+
+    return offer.busy && !OP_TABLE[op].safety.readOnly
+      ? { ok: false, reason: 'owned_elsewhere' }
+      : { ok: true };
+  };
+
+  const describe = (
+    id: ActionId,
+    label: string,
+    op: InfraOp,
+    cliArgv: readonly string[]
+  ): ActionDraft => ({
+    id,
+    label,
+    subject,
+    availability: availabilityFor(op.op),
+    effect: { kind: 'invoke', ref: infraRef(offer, id, op), cliArgv },
+  });
+
+  const actions: ActionDraft[] = [
+    describe('infraPlan', `Plan ${stack}`, { op: 'infra_plan' }, ['ae', 'infra', 'plan', stack]),
+  ];
+
+  // An apply of a plan that changes nothing claims nothing, so it is not a thing to offer.
+  if (plan && plan.changes.length > 0) {
+    const { add, change, destroy } = plan.summary;
+
+    actions.push(
+      describe(
+        'infraApply',
+        `Apply ${stack} (+${add} ~${change} -${destroy})`,
+        { op: 'infra_apply', planHash: plan.planHash },
+        ['ae', 'infra', 'apply', stack, '--plan', plan.planHash, '--at', at]
+      )
+    );
+  }
+
+  if (revert) {
+    const { targetRevision, inversePlanHash } = revert;
+    const to = String(targetRevision);
+
+    actions.push(
+      describe(
+        'infraRevert',
+        `Revert ${stack} to revision ${to}`,
+        inversePlanHash === undefined
+          ? { op: 'infra_revert', targetRevision }
+          : { op: 'infra_revert', targetRevision, inversePlanHash },
+        [
+          ...['ae', 'infra', 'revert', stack, '--to', to, '--at', at],
+          ...(inversePlanHash === undefined ? [] : ['--plan', inversePlanHash]),
+        ]
+      )
+    );
+  }
+
+  actions.push(
+    describe('infraDrift', `Check drift for ${stack}`, { op: 'infra_drift' }, [
+      'ae',
+      'infra',
+      'drift',
+      stack,
+    ])
+  );
+
+  return actions.map(withSafety);
+}
+
+/**
+ * Resolves the Infrastructure-as-Code actions (Invariant #13) for one plan, by a caller that
+ * holds nothing but the plan. Apply binds the plan's exact `planHash` and `stateVersion`.
  */
 export function resolveInfraActions(
   plan: InfraPlanArtifact,
   opts: ResolveInfraActionsOptions = {}
 ): ActionDescriptor[] {
-  const runtime = opts.runtime ?? new Set<RuntimeCap>();
-  const subject: ActionSubject = { kind: 'stack', uri: makeStackUri(plan.stack) };
-  const at = String(plan.stateVersion);
-
-  const availabilityFor = (cap: RuntimeCap): ActionAvailability =>
-    runtime.has(cap) ? { ok: true } : { ok: false, reason: 'unsupported' };
-
-  const actions: ActionDraft[] = [
-    {
-      id: 'infraPlan',
-      label: `Plan ${plan.stack}`,
-      subject,
-      availability: availabilityFor('infra_plan'),
-      effect: {
-        kind: 'invoke',
-        ref: infraRef('infraPlan', plan, { op: 'infra_plan' }),
-        cliArgv: ['ae', 'infra', 'plan', plan.stack],
-      },
-    },
-    {
-      id: 'infraApply',
-      label: `Apply ${plan.stack} (+${plan.summary.add} ~${plan.summary.change} -${plan.summary.destroy})`,
-      subject,
-      availability: availabilityFor('infra_apply'),
-      effect: {
-        kind: 'invoke',
-        ref: infraRef('infraApply', plan, { op: 'infra_apply', planHash: plan.planHash }),
-        cliArgv: ['ae', 'infra', 'apply', plan.stack, '--plan', plan.planHash, '--at', at],
-      },
-    },
-  ];
-
-  if (opts.revertTo !== undefined) {
-    const revision = opts.revertTo;
-
-    actions.push({
-      id: 'infraRevert',
-      label: `Revert ${plan.stack} to revision ${revision}`,
-      subject,
-      availability: availabilityFor('infra_revert'),
-      effect: {
-        kind: 'invoke',
-        ref: infraRef('infraRevert', plan, { op: 'infra_revert', targetRevision: revision }),
-        cliArgv: ['ae', 'infra', 'revert', plan.stack, '--to', String(revision), '--at', at],
-      },
-    });
-  }
-
-  actions.push({
-    id: 'infraDrift',
-    label: `Check drift for ${plan.stack}`,
-    subject,
-    availability: availabilityFor('infra_drift'),
-    effect: {
-      kind: 'invoke',
-      ref: infraRef('infraDrift', plan, { op: 'infra_drift' }),
-      cliArgv: ['ae', 'infra', 'drift', plan.stack],
-    },
+  return infraActions({
+    stack: plan.stack,
+    stateVersion: plan.stateVersion,
+    runtime: opts.runtime ?? new Set<RuntimeCap>(),
+    busy: false,
+    plan,
+    ...(opts.revertTo === undefined ? {} : { revert: { targetRevision: opts.revertTo } }),
   });
+}
 
-  return actions.map(withSafety);
+/**
+ * The revision a revert is offered to: the last one that applied before the stack got to
+ * where it is. With an applied head that is the applied revision before it; with a head
+ * that failed or has no outcome it is the last revision known to be good.
+ */
+export function revertTargetOf(status: InfraStackStatus): number | undefined {
+  const applied = status.revisions.filter((revision) => revision.status === 'applied');
+  const head = status.revisions.at(-1);
+  const headApplied = head !== undefined && head === applied.at(-1);
+
+  return applied.at(headApplied ? -2 : -1)?.seq;
+}
+
+/**
+ * Resolves what can be done about a stack as its ledger stands: plan, check drift, revert to
+ * the revision before, and, given a plan of the working spec, apply exactly that plan. This
+ * is what a server puts in `actions`, so a client has no ref to write but the first one.
+ *
+ * Every ref names the state in `status`. A plan made at another state is not offered: an
+ * apply of it could only be refused as stale.
+ */
+export function resolveStackActions(
+  status: InfraStackStatus,
+  opts: ResolveStackActionsOptions = {}
+): ActionDescriptor[] {
+  const stack = status.stack.stack;
+  const { plan } = opts;
+  const planIsCurrent = plan?.stack === stack && plan.stateVersion === status.stateVersion;
+  const revertTo = revertTargetOf(status);
+  const revert = opts.revert ?? (revertTo === undefined ? undefined : { targetRevision: revertTo });
+
+  return infraActions({
+    stack,
+    stateVersion: status.stateVersion,
+    runtime: opts.runtime ?? new Set<RuntimeCap>(),
+    busy: status.head === 'in_progress',
+    ...(plan && planIsCurrent ? { plan } : {}),
+    ...(revert ? { revert } : {}),
+  });
 }
 
 export interface LocalActionHost {

@@ -713,6 +713,11 @@ export type ExecuteDone = {
   readonly data?: ExecuteData;
   /** The server left data out to fit its response limit. Read it again with a plan. */
   readonly dataOmitted?: boolean;
+  /**
+   * What this server offers next for the same stack. After a plan or a drift check that found
+   * changes, applying exactly that plan is among them.
+   */
+  readonly actions?: readonly ActionDescriptor[];
 };
 
 /**
@@ -731,6 +736,12 @@ export type ExecuteRefused = {
   /** The plan to review, with needs_confirmation and plan_drifted. */
   readonly data?: ExecuteData;
   readonly dataOmitted?: boolean;
+  /**
+   * What this server offers next for the same stack. When the refusal shows a plan, the apply or
+   * revert here names that plan: its ref is the one to send back, with confirmToken added when the
+   * refusal carries one.
+   */
+  readonly actions?: readonly ActionDescriptor[];
 };
 
 /**
@@ -971,6 +982,12 @@ export type DoctorResult = {
 /** The status of one stack. */
 export type InfraStatusResult = {
   readonly status: InfraStackStatus;
+  /**
+   * What this server offers to do about the stack as it stands: plan it, check it for drift, and
+   * revert it to the last revision that applied before the one it is on, when there is one. An
+   * apply is offered with the plan it applies, so never here.
+   */
+  readonly actions?: readonly ActionDescriptor[];
 };
 
 /**

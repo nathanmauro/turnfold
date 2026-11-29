@@ -61,12 +61,19 @@ function pointerSet(document, pointer, value) {
   parent[keys.at(-1)] = value;
 }
 
+/** Takes what `pointer` names out of a comparison. Something that is not there is left alone. */
 function pointerDelete(document, pointer) {
   const keys = pointerKeys(pointer);
   const parent = keys.slice(0, -1).reduce((at, key) => at?.[key], document);
+  const last = keys.at(-1);
 
-  if (parent !== null && typeof parent === 'object') {
-    delete parent[keys.at(-1)];
+  if (Array.isArray(parent)) {
+    // An element is blanked, not removed: the ones after it keep their places.
+    if (Number(last) < parent.length) {
+      parent[Number(last)] = null;
+    }
+  } else if (parent !== null && typeof parent === 'object') {
+    delete parent[last];
   }
 }
 
@@ -280,8 +287,14 @@ export async function runTranscript(transcript, opts = {}) {
       if ('send' in step) {
         const request = structuredClone(step.send);
 
-        for (const [pointer, name] of Object.entries(step.use ?? {})) {
-          pointerSet(request, pointer, variables.get(name));
+        // Shortest pointer first: a whole ref is in place before a token is added to it. A
+        // copy each time, so what was captured stays as it arrived for the next use.
+        const uses = Object.entries(step.use ?? {}).sort(
+          ([left], [right]) => left.length - right.length
+        );
+
+        for (const [pointer, name] of uses) {
+          pointerSet(request, pointer, structuredClone(variables.get(name)));
         }
 
         methods.set(JSON.stringify(request.id), request.method);
@@ -406,8 +419,28 @@ const PLACEHOLDER_HASH = 'sha256:'.padEnd(71, '0');
 const CREATED_AT = '/result/status/stack/createdAtMs';
 const APPLY_USE = { '/params/ref/op/planHash': 'planHash', '/params/ref/confirmToken': 'token' };
 
-const confirmed = (id, op, stateVersion) =>
-  execute(id, { ...stackRef(op, stateVersion), confirmToken: 'placeholder' });
+/** Stands where a step's `use` puts a ref the server issued. */
+const ISSUED = 'a ref the server issued';
+
+/** Where a result's nth action carries the ref to send back. */
+const action = (index) => `/result/actions/${index}/effect/ref`;
+
+/** An issued ref with the confirm token added: the one thing a client adds to one. */
+const confirming = (name) => ({ '/params/ref': name, '/params/ref/confirmToken': 'token' });
+
+// Where `ae infra apply` and `ae infra revert` carry the plan hash on their command lines.
+const APPLY_HASH_ARG = 5;
+const REVERT_HASH_ARG = 9;
+
+/**
+ * An action that names a plan differs between recordings wherever the plan's hash shows:
+ * in its op, in the tag made from the op, and in its command line.
+ */
+const boundIgnore = (index, hashName, argvIndex) => [
+  `/result/actions/${index}/effect/ref/op/${hashName}`,
+  `/result/actions/${index}/effect/ref/argsHash`,
+  `/result/actions/${index}/effect/cliArgv/${argvIndex}`,
+];
 
 const revisionIgnore = (index) =>
   ['planHash', 'startedAtMs', 'finishedAtMs'].map(
@@ -582,7 +615,7 @@ const SCENARIOS = [
   {
     name: 'infra-lifecycle',
     about:
-      'Plan, apply and revert on real Terraform. An apply is refused until the caller sends back the confirm token; a plan made before a change is stale after it; every mutation leaves a receipt.',
+      'Plan, apply and revert on real Terraform, by a client that writes no ref: it sends back the ones the server issues in actions, adding only the confirm token. An apply is refused until the token comes back; a ref issued before a change is stale after it; every mutation leaves a receipt.',
     requires: ['terraform'],
     setup: [
       [
@@ -602,23 +635,31 @@ const SCENARIOS = [
       { send: { id: 1, method: 'hello' } },
       recv({ ignore: HELLO_IGNORE }),
 
+      // The status offers what can be done about the stack. Nothing is applied yet, so that
+      // is a plan and a drift check.
       { send: { id: 2, method: 'infra.status', params: { stack: 'demo' } } },
-      recv({ ignore: [CREATED_AT] }),
+      recv({ ignore: [CREATED_AT], capture: { planRef: action(0) } }),
 
-      { send: execute(3, stackRef({ op: 'infra_plan' })) },
-      recv({ ignore: PLAN_IGNORE, capture: { planHash: '/result/data/planHash' } }),
+      // The plan comes back with the ref that applies exactly it.
+      { send: execute(3, ISSUED), use: { '/params/ref': 'planRef' } },
+      recv({
+        ignore: [...PLAN_IGNORE, ...boundIgnore(1, 'planHash', APPLY_HASH_ARG)],
+        capture: { planHash: '/result/data/planHash', applyRef: action(1) },
+      }),
 
       // Without the token: refused, with the plan to review and the token to send back.
-      {
-        send: execute(4, stackRef({ op: 'infra_apply', planHash: PLACEHOLDER_HASH })),
-        use: { '/params/ref/op/planHash': 'planHash' },
-      },
+      { send: execute(4, ISSUED), use: { '/params/ref': 'applyRef' } },
       recv({
-        ignore: [...PLAN_IGNORE, '/result/confirmToken'],
+        ignore: [
+          ...PLAN_IGNORE,
+          '/result/confirmToken',
+          ...boundIgnore(1, 'planHash', APPLY_HASH_ARG),
+        ],
         capture: { token: '/result/confirmToken' },
       }),
 
-      // An apply that names no state is refused: saying nothing is not saying "latest".
+      // A ref a client writes itself still works, and an apply that names no state is
+      // refused: saying nothing is not saying "latest".
       {
         send: execute('no-state', {
           target: { kind: 'stack', stack: 'demo' },
@@ -629,23 +670,28 @@ const SCENARIOS = [
       recv(),
 
       // Asked again, since any token presented or minted replaces the one before it.
-      {
-        send: execute('ask-again', stackRef({ op: 'infra_apply', planHash: PLACEHOLDER_HASH })),
-        use: { '/params/ref/op/planHash': 'planHash' },
-      },
+      { send: execute('ask-again', ISSUED), use: { '/params/ref': 'applyRef' } },
       recv({
-        ignore: [...PLAN_IGNORE, '/result/confirmToken'],
+        ignore: [
+          ...PLAN_IGNORE,
+          '/result/confirmToken',
+          ...boundIgnore(1, 'planHash', APPLY_HASH_ARG),
+        ],
         capture: { token: '/result/confirmToken' },
       }),
 
-      { send: confirmed(5, { op: 'infra_apply', planHash: PLACEHOLDER_HASH }, 0), use: APPLY_USE },
-      recv({ ignore: [...PLAN_IGNORE, '/result/receipt/planHash'] }),
+      // The issued ref with the token added, and nothing else touched.
+      { send: execute(5, ISSUED), use: confirming('applyRef') },
+      recv({
+        ignore: [...PLAN_IGNORE, '/result/receipt/planHash'],
+        capture: { planRef: action(0), driftRef: action(1) },
+      }),
 
       // The same ref again: the stack has moved on, so the version it names is stale.
-      { send: confirmed(6, { op: 'infra_apply', planHash: PLACEHOLDER_HASH }, 0), use: APPLY_USE },
+      { send: execute(6, ISSUED), use: confirming('applyRef') },
       recv(),
 
-      { send: execute(7, stackRef({ op: 'infra_drift' }, 1)) },
+      { send: execute(7, ISSUED), use: { '/params/ref': 'driftRef' } },
       recv({ ignore: ['/result/data/plan/id', '/result/data/plan/planHash'] }),
 
       // The spec changes on disk, as an engineer's edit would change it.
@@ -654,37 +700,42 @@ const SCENARIOS = [
         text: 'resource "terraform_data" "note" {\n  input = "two"\n}\n',
       },
 
-      { send: execute(8, stackRef({ op: 'infra_plan' }, 1)) },
-      recv({ ignore: PLAN_IGNORE, capture: { planHash: '/result/data/planHash' } }),
-
-      {
-        send: execute(9, stackRef({ op: 'infra_apply', planHash: PLACEHOLDER_HASH }, 1)),
-        use: { '/params/ref/op/planHash': 'planHash' },
-      },
+      { send: execute(8, ISSUED), use: { '/params/ref': 'planRef' } },
       recv({
-        ignore: [...PLAN_IGNORE, '/result/confirmToken'],
+        ignore: [...PLAN_IGNORE, ...boundIgnore(1, 'planHash', APPLY_HASH_ARG)],
+        capture: { applyRef: action(1) },
+      }),
+
+      { send: execute(9, ISSUED), use: { '/params/ref': 'applyRef' } },
+      recv({
+        ignore: [
+          ...PLAN_IGNORE,
+          '/result/confirmToken',
+          ...boundIgnore(1, 'planHash', APPLY_HASH_ARG),
+        ],
         capture: { token: '/result/confirmToken' },
       }),
 
-      { send: confirmed(10, { op: 'infra_apply', planHash: PLACEHOLDER_HASH }, 1), use: APPLY_USE },
-      recv({ ignore: [...PLAN_IGNORE, '/result/receipt/planHash'] }),
-
-      // Revert converges the stack on the spec of revision 1. It is gated like an apply.
-      { send: execute(11, stackRef({ op: 'infra_revert', targetRevision: 1 }, 2)) },
+      // With a revision to go back to, the applied result offers the revert.
+      { send: execute(10, ISSUED), use: confirming('applyRef') },
       recv({
-        ignore: [...PLAN_IGNORE, '/result/confirmToken'],
-        capture: { token: '/result/confirmToken', planHash: '/result/data/planHash' },
+        ignore: [...PLAN_IGNORE, '/result/receipt/planHash'],
+        capture: { revertRef: action(1) },
       }),
 
-      // The caller names the inverse plan it reviewed, so the revert cannot run another one.
-      {
-        send: confirmed(
-          12,
-          { op: 'infra_revert', targetRevision: 1, inversePlanHash: PLACEHOLDER_HASH },
-          2
-        ),
-        use: { '/params/ref/op/inversePlanHash': 'planHash', '/params/ref/confirmToken': 'token' },
-      },
+      // Revert converges the stack on the spec of revision 1. It is gated like an apply: the
+      // refusal shows the plan and issues the revert that names it.
+      { send: execute(11, ISSUED), use: { '/params/ref': 'revertRef' } },
+      recv({
+        ignore: [
+          ...PLAN_IGNORE,
+          '/result/confirmToken',
+          ...boundIgnore(1, 'inversePlanHash', REVERT_HASH_ARG),
+        ],
+        capture: { token: '/result/confirmToken', revertRef: action(1) },
+      }),
+
+      { send: execute(12, ISSUED), use: confirming('revertRef') },
       recv({ ignore: [...PLAN_IGNORE, '/result/receipt/planHash'] }),
 
       { send: { id: 13, method: 'infra.status', params: { stack: 'demo' } } },
@@ -697,7 +748,7 @@ const SCENARIOS = [
   {
     name: 'infra-failed-apply',
     about:
-      'An apply that Terraform fails. It is a result, not an error: ok is true, the outcome is failed, and the receipt names the ledger sequence that holds what happened. The stack is left failed, and says so.',
+      'An apply that Terraform fails, by a client that writes its own refs. It is a result, not an error: ok is true, the outcome is failed, and the receipt names the ledger sequence that holds what happened. A failed result offers no actions; the status does, and the stack says it is left failed.',
     requires: ['terraform'],
     setup: [
       [
@@ -715,14 +766,21 @@ const SCENARIOS = [
     env: { AGENTIC_STATE_DIR: `${ROOT_MARK}/state` },
     steps: [
       { send: execute(1, stackRef({ op: 'infra_plan' }, 0, 'broken')) },
-      recv({ ignore: PLAN_IGNORE, capture: { planHash: '/result/data/planHash' } }),
+      recv({
+        ignore: [...PLAN_IGNORE, ...boundIgnore(1, 'planHash', APPLY_HASH_ARG)],
+        capture: { planHash: '/result/data/planHash' },
+      }),
 
       {
         send: execute(2, stackRef({ op: 'infra_apply', planHash: PLACEHOLDER_HASH }, 0, 'broken')),
         use: { '/params/ref/op/planHash': 'planHash' },
       },
       recv({
-        ignore: [...PLAN_IGNORE, '/result/confirmToken'],
+        ignore: [
+          ...PLAN_IGNORE,
+          '/result/confirmToken',
+          ...boundIgnore(1, 'planHash', APPLY_HASH_ARG),
+        ],
         capture: { token: '/result/confirmToken' },
       }),
 

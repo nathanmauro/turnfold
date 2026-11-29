@@ -17,6 +17,8 @@ import {
   resolveCommandActions,
   resolveInfraActions,
   resolveSessionActions,
+  resolveStackActions,
+  revertTargetOf,
   riskOf,
   runLocalEffect,
   safetyOf,
@@ -310,6 +312,143 @@ test('Invariant #13 (IaC): riskOf flags imperative infra mutations and resolveIn
     resolveInfraActions(plan).some((a) => a.id === 'infraRevert'),
     false
   );
+});
+
+test('resolveStackActions offers what the ledger allows, at the state the ledger is in', () => {
+  const revision = (seq, status) => ({
+    seq,
+    op: 'infra_apply',
+    planHash: `hmac-sha256:${String(seq).repeat(64)}`,
+    status,
+    startedAtMs: 1700000000000 + seq,
+    summary: { add: 1, change: 0, destroy: 0 },
+    changes: [],
+  });
+
+  const statusOf = (head, ...statuses) => ({
+    stack: { stack: 'gcp-lab', provider: 'opentofu', specRoot: '/infra', createdAtMs: 1 },
+    stateVersion: statuses.length,
+    head,
+    revisions: statuses.map((status, index) => revision(index + 1, status)),
+  });
+
+  // The revision a revert goes to: the last that applied before where the stack is now.
+  const targets = [
+    [statusOf('none'), undefined],
+    [statusOf('applied', 'applied'), undefined],
+    [statusOf('applied', 'applied', 'applied'), 1],
+    [statusOf('failed', 'applied', 'failed'), 1],
+    [statusOf('applied', 'applied', 'failed', 'applied'), 1],
+    [statusOf('failed', 'applied', 'applied', 'failed', 'failed'), 2],
+    [statusOf('failed', 'failed'), undefined],
+    [statusOf('in_doubt', 'applied', 'applied', 'in_doubt'), 2],
+    [statusOf('unknown', 'applied', 'unknown'), 1],
+  ];
+
+  for (const [status, expected] of targets) {
+    const heads = status.revisions.map((entry) => entry.status).join(',');
+
+    assert.equal(revertTargetOf(status), expected, `[${heads}]`);
+  }
+
+  const runtime = new Set(['infra_plan', 'infra_apply', 'infra_revert', 'infra_drift']);
+  const status = statusOf('applied', 'applied', 'applied');
+  const plan = {
+    kind: 'infra_plan',
+    id: 'plan-1',
+    fidelity: 'exact',
+    provider: 'opentofu',
+    stack: 'gcp-lab',
+    specPath: '/infra',
+    planHash: 'hmac-sha256:deadbeef1234',
+    stateVersion: 2,
+    summary: { add: 1, change: 0, destroy: 0 },
+    changes: [{ address: 'google_project_service.bigquery', action: 'create' }],
+    reversible: true,
+    irreversible: [],
+  };
+
+  const ids = (actions) => actions.map((action) => action.id);
+  const refOf = (actions, id) => actions.find((action) => action.id === id).effect.ref;
+
+  // Without a plan there is nothing to apply. Every ref names the state the ledger is in.
+  const bare = resolveStackActions(status, { runtime });
+
+  assert.deepEqual(ids(bare), ['infraPlan', 'infraRevert', 'infraDrift']);
+  assert.ok(bare.every((action) => action.effect.ref.stateVersion === 2));
+  assert.deepEqual(refOf(bare, 'infraRevert').op, { op: 'infra_revert', targetRevision: 1 });
+
+  // A plan is offered for apply when it changes something and was made at this state.
+  const withPlan = resolveStackActions(status, { runtime, plan });
+
+  assert.deepEqual(ids(withPlan), ['infraPlan', 'infraApply', 'infraRevert', 'infraDrift']);
+  assert.deepEqual(refOf(withPlan, 'infraApply').op, {
+    op: 'infra_apply',
+    planHash: 'hmac-sha256:deadbeef1234',
+  });
+
+  const empty = { ...plan, changes: [], summary: { add: 0, change: 0, destroy: 0 } };
+  const refusable = [
+    ['changes nothing', empty],
+    ['was made at an older state', { ...plan, stateVersion: 1 }],
+    ['is of another stack', { ...plan, stack: 'gcp-prod' }],
+  ];
+
+  for (const [why, candidate] of refusable) {
+    const offered = resolveStackActions(status, { runtime, plan: candidate });
+
+    assert.equal(ids(offered).includes('infraApply'), false, `a plan that ${why}`);
+  }
+
+  // A revert waiting on its confirmation names the plan it showed, on both of its faces.
+  const pending = resolveStackActions(status, {
+    runtime,
+    revert: { targetRevision: 1, inversePlanHash: 'hmac-sha256:feedface' },
+  });
+  const pendingRevert = pending.find((action) => action.id === 'infraRevert');
+
+  assert.deepEqual(pendingRevert.effect.ref.op, {
+    op: 'infra_revert',
+    targetRevision: 1,
+    inversePlanHash: 'hmac-sha256:feedface',
+  });
+  assert.deepEqual(pendingRevert.effect.cliArgv, [
+    ...['ae', 'infra', 'revert', 'gcp-lab', '--to', '1', '--at', '2'],
+    ...['--plan', 'hmac-sha256:feedface'],
+  ]);
+
+  // While another writer holds the stack, nothing that mutates is on offer; reads are.
+  const busy = resolveStackActions(statusOf('in_progress', 'applied', 'in_progress'), {
+    runtime,
+    plan: { ...plan, stateVersion: 2 },
+  });
+
+  assert.deepEqual(
+    busy.map((action) => [action.id, action.availability]),
+    [
+      ['infraPlan', { ok: true }],
+      ['infraApply', { ok: false, reason: 'owned_elsewhere' }],
+      ['infraRevert', { ok: false, reason: 'owned_elsewhere' }],
+      ['infraDrift', { ok: true }],
+    ]
+  );
+
+  // What the runtime cannot do comes first: no point saying "busy" about what never runs.
+  const readOnly = resolveStackActions(statusOf('in_progress', 'applied', 'in_progress'), {
+    runtime: new Set(['infra_plan', 'infra_drift']),
+  });
+
+  assert.deepEqual(readOnly.find((action) => action.id === 'infraRevert').availability, {
+    ok: false,
+    reason: 'unsupported',
+  });
+
+  // No issued ref carries a token, and the stated safety is the table's.
+  for (const action of [...bare, ...withPlan, ...pending, ...busy]) {
+    assert.equal('confirmToken' in action.effect.ref, false);
+    assert.deepEqual(action.safety, safetyOf(action.effect));
+    assert.deepEqual(action.effect.cliArgv.slice(0, 2), ['ae', 'infra']);
+  }
 });
 
 test('riskOf rates ae infra, the gated path, by what the gate lets each verb do', () => {

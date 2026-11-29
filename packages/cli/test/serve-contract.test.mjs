@@ -228,7 +228,14 @@ test('an execute result too large to send loses its data, never its token or its
   // A read that does not fit says so. There is nothing else in it to lose.
   const slimPlan = await narrow.execute(makeRef({ op: 'infra_plan' }));
 
-  assert.deepEqual(slimPlan, { outcome: 'done', dataOmitted: true });
+  assert.equal(slimPlan.dataOmitted, true);
+  assert.equal('data' in slimPlan, false);
+
+  // What it offers next is small and stays: the apply still names the plan that was left out.
+  const offered = slimPlan.actions.find((action) => action.id === 'infraApply').effect.ref;
+
+  assert.deepEqual(Object.keys(slimPlan).sort(), ['actions', 'dataOmitted', 'outcome']);
+  assert.deepEqual(offered.op, { op: 'infra_apply', planHash: plan.planHash });
 
   // The refusal that asks for confirmation keeps the token it exists to deliver.
   const op = { op: 'infra_apply', planHash: plan.planHash };
@@ -260,6 +267,22 @@ test('an execute result too large to send loses its data, never its token or its
 
   assert.equal(drift.data.kind, 'infra_drift');
   assert.equal('dataOmitted' in drift, false);
+
+  // With no room for the actions either, they go too. The token never does.
+  const tiny = inProcess(serve, {
+    authority: world.authority,
+    allow: ['infra_apply'],
+    limits: { maxResponseBytes: 256 },
+  });
+
+  const again = await tiny.execute(makeRef(op, plan.stateVersion));
+
+  assert.equal(again.reason, 'stale_state');
+  assert.equal('actions' in again, false);
+
+  const fresh = await wide.execute(makeRef({ op: 'infra_plan' }, 1));
+
+  assert.deepEqual(fresh.data.summary, { add: 0, change: 0, destroy: 0 });
 });
 
 test('a request with anything unknown in it, at any depth, never reaches the authority', async (t) => {
@@ -309,13 +332,19 @@ test('a client that never builds a ref: it sends back the one an action carried'
   const world = await makeWorld(t);
   const client = inProcess(serve, { authority: world.authority, allow: ['infra_apply'] });
 
-  // The only ref a client has to write itself is the first plan, from a stack name.
-  const planned = await client.execute(makeRef({ op: 'infra_plan' }));
-  const actions = resolveInfraActions(planned.data);
+  // The status issues the first ref, so a client starts from a stack name and nothing else.
+  const status = (await client.send('infra.status', { stack: 'demo' })).result;
+  const planned = await client.execute(status.actions[0].effect.ref);
+  const actions = planned.actions;
   const apply = actions.find((action) => action.id === 'infraApply');
 
-  // The action crosses a process boundary as JSON, and the ref comes back as it arrived.
-  const ref = JSON.parse(JSON.stringify(apply)).effect.ref;
+  // What the server issues is what a holder of the plan alone would resolve.
+  const runtime = new Set(['infra_plan', 'infra_apply', 'infra_drift']);
+
+  assert.deepEqual(actions, resolveInfraActions(planned.data, { runtime }));
+
+  // The ref comes back as it arrived.
+  const ref = apply.effect.ref;
   const asked = await client.execute(ref);
 
   assert.equal(asked.reason, 'needs_confirmation');
@@ -328,8 +357,63 @@ test('a client that never builds a ref: it sends back the one an action carried'
 
   // The other refs the plan offered are requests as they stand too.
   for (const action of actions.filter((entry) => entry.id !== 'infraApply')) {
-    const result = await client.execute(JSON.parse(JSON.stringify(action.effect.ref)));
+    const result = await client.execute(action.effect.ref);
 
     assert.equal(result.outcome, 'done', action.id);
   }
+});
+
+test('a read-only server shows what it will not run, and says so before being asked', async (t) => {
+  const world = await makeWorld(t);
+  const writer = inProcess(serve, { authority: world.authority, allow: ['infra_apply'] });
+  const reader = inProcess(serve, { authority: world.authority });
+
+  const planned = await writer.execute(makeRef({ op: 'infra_plan' }));
+  const applyRef = planned.actions.find((action) => action.id === 'infraApply').effect.ref;
+  const asked = await writer.execute(applyRef);
+
+  await writer.execute({ ...applyRef, confirmToken: asked.confirmToken });
+  writeSpec(world.specRoot, { 'a.txt': '1', 'b.txt': '2' });
+
+  const again = await writer.execute(makeRef({ op: 'infra_plan' }, 1));
+  const second = again.actions.find((action) => action.id === 'infraApply').effect.ref;
+  const askedAgain = await writer.execute(second);
+
+  await writer.execute({ ...second, confirmToken: askedAgain.confirmToken });
+
+  const availability = (result) =>
+    Object.fromEntries(result.actions.map((action) => [action.id, action.availability]));
+
+  const unsupported = { ok: false, reason: 'unsupported' };
+  const available = { ok: true };
+
+  // The same stack, seen through each server: an action is offered or shown as out of reach
+  // by what the server was spawned to carry.
+  const writerStatus = (await writer.send('infra.status', { stack: 'demo' })).result;
+  const readerStatus = (await reader.send('infra.status', { stack: 'demo' })).result;
+
+  assert.deepEqual(availability(writerStatus), {
+    infraPlan: available,
+    infraRevert: unsupported,
+    infraDrift: available,
+  });
+  assert.deepEqual(availability(readerStatus), availability(writerStatus));
+
+  writeSpec(world.specRoot, { 'a.txt': '1', 'b.txt': '2', 'c.txt': '3' });
+
+  const readerPlan = await reader.execute(readerStatus.actions[0].effect.ref);
+  const writerPlan = await writer.execute(writerStatus.actions[0].effect.ref);
+
+  assert.deepEqual(availability(readerPlan).infraApply, unsupported);
+  assert.deepEqual(availability(writerPlan).infraApply, available);
+
+  // What the reader shows as out of reach is what it would turn away: the ref is the same
+  // one, and the answer is not_permitted before the authority hears of it.
+  const before = world.executed;
+  const shown = readerPlan.actions.find((action) => action.id === 'infraApply').effect.ref;
+  const refused = await reader.send('execute', { ref: shown });
+
+  assert.equal(refused.error.code, 'not_permitted');
+  assert.equal(refused.error.phase, 'rejected');
+  assert.equal(world.executed, before);
 });

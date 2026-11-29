@@ -19,9 +19,9 @@ import {
 } from '@agentic-sdk/core';
 import {
   type ConfirmBinding,
-  type ConfirmProof,
-  consumeConfirmToken,
+  confirmProof,
   mintConfirmToken,
+  presentConfirmToken,
 } from '../infra/confirm.js';
 import { type LedgerEntry, type LedgerIntent, StackLedger, restoreSpec } from '../infra/ledger.js';
 import { planHash, specDigest } from '../infra/planhash.js';
@@ -557,11 +557,11 @@ export function createAuthority(opts: AuthorityOptions = {}): Authority {
           ? { stack: record.stack, kind, planHash: hash, stateVersion }
           : { stack: record.stack, kind, planHash: hash, stateVersion, targetRevision };
 
-      // G4: a presented token is consumed here, before the plan, so it is spent whatever
-      // happens next.
-      const confirmed: ConfirmProof | null =
-        typeof ref.confirmToken === 'string' && expectedHash !== undefined
-          ? consumeConfirmToken(ctx.dir, ref.confirmToken, bindingFor(expectedHash), now())
+      // G4: a presented token is spent here, before the plan, whatever happens next. What
+      // it was minted for is compared below, once a fresh plan says what would run.
+      const presented =
+        typeof ref.confirmToken === 'string'
+          ? presentConfirmToken(ctx.dir, ref.confirmToken, now())
           : null;
 
       // G5: never trust a stored plan. Plan again and compare.
@@ -589,6 +589,10 @@ export function createAuthority(opts: AuthorityOptions = {}): Authority {
 
         return { outcome: 'done', data: artifact };
       }
+
+      // The token is bound to the plan that was shown. A ref that names the plan and one
+      // that does not (a revert sent again as it was, with the token) are held to it alike.
+      const confirmed = presented ? confirmProof(presented, bindingFor(artifact.planHash)) : null;
 
       if (!confirmed) {
         await provider.discard(plan.handle);

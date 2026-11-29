@@ -3,6 +3,7 @@ export * from './blob.js';
 export * from './claude.js';
 export * from './clipboard.js';
 export * from './authority/execute.js';
+export * from './authority/offer.js';
 export * from './infra/provider.js';
 export * from './infra/planhash.js';
 export * from './infra/stack.js';
