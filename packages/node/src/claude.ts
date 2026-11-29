@@ -33,6 +33,7 @@ import {
   materializeClaudeFold,
 } from '@agentic-sdk/core/fold';
 import { BlobStore } from './blob.js';
+import { mostRecentlyActive } from './listing.js';
 import {
   ByteLineSplitter,
   type FoldFileResult,
@@ -598,30 +599,19 @@ export class ClaudeTranscriptAdapter implements TranscriptSource {
     const limit = Math.max(1, opts?.limit ?? 20);
     const projectFilter = opts?.project?.toLowerCase();
     const discovered = discoverSessionFiles(opts?.roots ?? this.customRoots);
-    const results: SessionListItem[] = [];
 
-    for (const entry of discovered) {
-      if (results.length >= limit) {
-        break;
+    return mostRecentlyActive(discovered, limit, (entry) => {
+      const summary = summarizeSessionFileFast(entry);
+
+      if (!projectFilter || entry.projectSlug.toLowerCase().includes(projectFilter)) {
+        return summary;
       }
 
-      if (projectFilter && !entry.projectSlug.toLowerCase().includes(projectFilter)) {
-        // Also allow matching real cwd on the first few candidates? Keep scan bounded.
-        const summary = summarizeSessionFileFast(entry);
-        const cwdMatch = summary.cwd?.toLowerCase().includes(projectFilter) ?? false;
-        const titleMatch = summary.title.text.toLowerCase().includes(projectFilter);
+      const cwdMatch = summary.cwd?.toLowerCase().includes(projectFilter) ?? false;
+      const titleMatch = summary.title.text.toLowerCase().includes(projectFilter);
 
-        if (cwdMatch || titleMatch) {
-          results.push(summary);
-        }
-
-        continue;
-      }
-
-      results.push(summarizeSessionFileFast(entry));
-    }
-
-    return results;
+      return cwdMatch || titleMatch ? summary : null;
+    });
   }
 
   resolveSessionPath(sessionIdOrPath: string, roots?: readonly string[]): string | null {

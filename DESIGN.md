@@ -1811,6 +1811,12 @@ started_at_ms`.
   both resolve names neither, a path goes to the first source that claims the file (Codex
   claims only a rollout, Claude any file, so Claude is asked last), and `doctor --recent N`
   scans the N most recent sessions of both. Nothing in the contract or the wire changed.
+- **A listing ranks by last activity, not by mtime.** `mostRecentlyActive`
+  (`node/src/listing.ts`) is how both adapters pick their `limit` sessions: candidates come
+  newest mtime first, and the scan stops once a file's mtime, plus five minutes of slack, is
+  older than the `limit`-th activity found so far. Taking the first `limit` files by mtime let a
+  file written by something that is not activity (a rename, a generated title) push out a
+  session that was active after it. A session with no stamped activity ranks by its mtime.
 - **Observational lock and IPC probe (`owner.ts`): not built.** Codex Desktop holds a `flock` on
   `~/.codex/thread-writer-locks/<tid>.lock`; the probe and every write path (start, steer, resume,
   fork over IPC or the CLI) wait with the rest of §4.2's write side (§7.4).

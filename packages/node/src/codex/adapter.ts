@@ -44,6 +44,7 @@ import {
   type TranscriptSource,
   withSubagentParent,
 } from '../claude.js';
+import { mostRecentlyActive } from '../listing.js';
 import {
   ByteLineSplitter,
   type FoldFileResult,
@@ -506,18 +507,14 @@ export class CodexThreadAdapter implements TranscriptSource {
     const limit = Math.max(1, opts?.limit ?? 20);
     const filter = opts?.project?.toLowerCase();
     const names = this.threadNames(opts?.roots);
-    const results: SessionListItem[] = [];
+    const discovered = discoverRolloutFiles(opts?.roots ?? this.customRoots);
 
-    for (const entry of discoverRolloutFiles(opts?.roots ?? this.customRoots)) {
-      if (results.length >= limit) {
-        break;
-      }
-
+    return mostRecentlyActive(discovered, limit, (entry): SessionListItem | null => {
       const session = this.summarize(entry, names);
 
       // A subagent's thread is listed through the thread that started it, as Claude's are.
       if (session.lineage.kind === 'subagent') {
-        continue;
+        return null;
       }
 
       const matches =
@@ -526,10 +523,10 @@ export class CodexThreadAdapter implements TranscriptSource {
         session.title.text.toLowerCase().includes(filter);
 
       if (!matches) {
-        continue;
+        return null;
       }
 
-      results.push({
+      return {
         uri: session.uri,
         harness: 'codex',
         nativeId: session.nativeId,
@@ -540,10 +537,8 @@ export class CodexThreadAdapter implements TranscriptSource {
         lastActivityAtMs: session.lastActivityAtMs,
         sizeBytes: entry.sizeBytes,
         sourcePath: entry.path,
-      });
-    }
-
-    return results;
+      };
+    });
   }
 
   resolveSessionPath(selector: string, roots?: readonly string[]): string | null {
