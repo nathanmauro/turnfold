@@ -1,7 +1,8 @@
 name: release
 
-# A tag v<version> publishes the three packages at that version, with npm provenance. npm
-# trusts this workflow by OIDC (a trusted publisher on each package), so there is no token.
+# A tag v<version> publishes the three packages at that version, with npm provenance. Once
+# each package names this workflow as its trusted publisher, npm trusts it by OIDC and no
+# token is needed.
 on:
   push:
     tags: ["v*"]
@@ -46,8 +47,12 @@ jobs:
             pnpm -C "packages/$pkg" pack --pack-destination "$PWD/dist-tarballs"
           done
 
-      # Trusted publishing needs npm 11.5 or later. Dependencies go out before what needs them.
+      # Trusted publishing needs npm 11.5 or later. A package npm does not have yet cannot name
+      # a trusted publisher, so a first publish may use an NPM_TOKEN secret instead; either way
+      # provenance comes from this workflow's OIDC identity. Dependencies go out first.
       - name: Publish
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           npm install -g npm@latest
           version="${GITHUB_REF_NAME#v}"
