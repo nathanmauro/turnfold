@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-import { pathToFileURL } from 'node:url';
+import { realpathSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { SCHEMA_VERSION, encodeWireJson, sanitizeDisplayText } from '@agentic-sdk/core';
 import { type ClipboardRunner, copyToClipboard } from '@agentic-sdk/node';
 import { INFRA_USAGE, runInfraCli } from './infra.js';
@@ -473,7 +474,23 @@ export async function main(argv: readonly string[], io: CliIo = DEFAULT_IO): Pro
   return runCli(argv, io);
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+/**
+ * Whether this module is the program node was started with. An installed `ae` is a symlink
+ * (`node_modules/.bin/ae`, a global bin), so the path node was given is not this file's.
+ */
+function isEntryPoint(argvPath: string | undefined): boolean {
+  if (!argvPath) {
+    return false;
+  }
+
+  try {
+    return realpathSync(argvPath) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
+
+if (isEntryPoint(process.argv[1])) {
   // A reader that stops early (`ae schema | head`) is not an error worth a stack trace, and
   // must not kill a verb that is still recording an outcome. The same goes for stderr: a
   // closed terminal must not end an apply between its claim and its outcome.

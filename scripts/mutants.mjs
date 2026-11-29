@@ -34,6 +34,7 @@ const AUTHORITY = 'packages/node/test/infra-authority.test.mjs';
 const TERRAFORM = 'packages/node/test/infra-terraform.test.mjs';
 const LISTING = 'packages/node/test/listing.test.mjs';
 const SHELL = 'packages/core/test/security-and-shell.test.mjs';
+const CLI = 'packages/cli/test/cli.test.mjs';
 
 /** name, file, text, its replacement, the test file that must fail. */
 const MUTANTS = [
@@ -371,6 +372,13 @@ const MUTANTS = [
     'if (entry.output) {',
     'if (false) {',
     TERRAFORM,
+  ],
+  [
+    'cli: an installed bin, a symlink, is not the entry point',
+    'packages/cli/src/cli.ts',
+    'return realpathSync(argvPath) === realpathSync(fileURLToPath(import.meta.url));',
+    'return argvPath === fileURLToPath(import.meta.url);',
+    CLI,
   ],
 ];
 

@@ -1,9 +1,30 @@
 {
   "name": "@agentic-sdk/cli",
   "version": "0.1.0",
+  "description": "ae: list, explain and copy the shell commands coding agents ran, from Claude Code and Codex transcripts, and serve them as agentic/1 over stdio.",
+  "keywords": [
+    "agent",
+    "claude-code",
+    "codex",
+    "cli",
+    "ndjson",
+    "json-rpc"
+  ],
   "license": "Apache-2.0",
-  "private": true,
+  "author": "Nathan Mauro",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/nathanmauro/agentic-sdk.git",
+    "directory": "packages/cli"
+  },
+  "homepage": "https://github.com/nathanmauro/agentic-sdk#readme",
+  "bugs": {
+    "url": "https://github.com/nathanmauro/agentic-sdk/issues"
+  },
   "type": "module",
+  "engines": {
+    "node": ">=24.0.0"
+  },
   "bin": {
     "ae": "./dist/cli.js"
   },
@@ -18,6 +39,10 @@
     "@agentic-sdk/node": "workspace:*"
   },
   "files": [
-    "dist"
-  ]
+    "dist",
+    "src"
+  ],
+  "publishConfig": {
+    "access": "public"
+  }
 }

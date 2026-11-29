@@ -1,19 +1,44 @@
 {
   "name": "@agentic-sdk/node",
   "version": "0.1.0",
+  "description": "Node adapters for agentic/1: discover, tail and fold Claude Code and Codex transcripts on disk, and the infra authority behind confirmed applies.",
+  "keywords": [
+    "agent",
+    "claude-code",
+    "codex",
+    "transcript",
+    "terraform"
+  ],
   "license": "Apache-2.0",
-  "private": true,
+  "author": "Nathan Mauro",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/nathanmauro/agentic-sdk.git",
+    "directory": "packages/node"
+  },
+  "homepage": "https://github.com/nathanmauro/agentic-sdk#readme",
+  "bugs": {
+    "url": "https://github.com/nathanmauro/agentic-sdk/issues"
+  },
   "type": "module",
+  "engines": {
+    "node": ">=24.0.0"
+  },
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     }
   },
+  "sideEffects": false,
   "dependencies": {
     "@agentic-sdk/core": "workspace:*"
   },
   "files": [
-    "dist"
-  ]
+    "dist",
+    "src"
+  ],
+  "publishConfig": {
+    "access": "public"
+  }
 }

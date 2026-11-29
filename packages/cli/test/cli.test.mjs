@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
-import { rmSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { assertDocument } from '../../core/test/helpers/contract.mjs';
 import { runCli } from '../dist/cli.js';
 import { createFixtureRoot } from './helpers/fixture-root.mjs';
@@ -102,4 +106,21 @@ test('ae CLI end-to-end: sessions, commands, copy-cmd, copy-out, explain, doctor
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('ae runs when started through a symlink, as an installed bin is', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'agentic-bin-'));
+  const bin = join(dir, 'node_modules', '.bin');
+  const cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
+
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(bin, { recursive: true });
+  symlinkSync(cli, join(bin, 'ae'));
+
+  const run = spawnSync(process.execPath, [join(bin, 'ae'), 'schema', '--revision'], {
+    encoding: 'utf8',
+  });
+
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(run.stdout, '1\n');
 });
