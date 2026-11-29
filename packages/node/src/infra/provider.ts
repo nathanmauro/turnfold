@@ -37,20 +37,39 @@ export interface ProviderApplyResult {
   readonly log: string;
 }
 
+/** What the authority hands a provider for the one call that changes infrastructure. */
+export interface ApplyContext {
+  /**
+   * Aborting asks the provider to stop at its next safe point. It is a request, not a kill:
+   * `apply` still resolves only once nothing of the provider's is running any more.
+   */
+  readonly interrupt: AbortSignal;
+
+  /**
+   * Called with the pid of the process that changes infrastructure, once it is running. The
+   * authority records it, so a stack stays owned while that process outlives its writer.
+   */
+  onChild?(pid: number): void;
+}
+
 export interface InfraProvider {
   readonly id: string;
 
   /** The files that make up the declarative spec. Never state, caches or credentials. */
   specFiles(specRoot: string): Promise<readonly SpecFile[]>;
 
-  /** Diffs the spec against live state. Must not change live state. */
-  plan(specRoot: string, signal: AbortSignal): Promise<ProviderPlan>;
+  /**
+   * Diffs the spec against live state. Must not change live state. Aborting `cancel` stops
+   * the plan and rejects with `InfraProviderError`.
+   */
+  plan(specRoot: string, cancel: AbortSignal): Promise<ProviderPlan>;
 
   /**
    * Applies exactly the change set `plan` returned for this handle, or fails. A provider
    * whose live state moved since the plan must fail instead of applying a different diff.
+   * Never rejects because of `ctx.interrupt`: an interrupted apply resolves `ok: false`.
    */
-  apply(handle: unknown, signal: AbortSignal): Promise<ProviderApplyResult>;
+  apply(handle: unknown, ctx: ApplyContext): Promise<ProviderApplyResult>;
 
   /** Releases whatever the handle holds. Plan files can contain secrets in clear. */
   discard(handle: unknown): Promise<void>;

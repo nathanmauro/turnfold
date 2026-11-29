@@ -1,13 +1,16 @@
 import { randomBytes } from 'node:crypto';
 import {
+  closeSync,
   existsSync,
+  fsyncSync,
   linkSync,
   mkdirSync,
+  openSync,
   readFileSync,
   readdirSync,
   realpathSync,
   unlinkSync,
-  writeFileSync,
+  writeSync,
 } from 'node:fs';
 import { dirname, join, sep } from 'node:path';
 import type { InfraPlanChange } from '@agentic-sdk/core';
@@ -42,6 +45,30 @@ export interface LedgerIntent {
   readonly targetRevision?: number;
   readonly summary: { readonly add: number; readonly change: number; readonly destroy: number };
   readonly changes: readonly InfraPlanChange[];
+  /** Which surface asked, and the process that spawned it. Audit only; no gate reads it. */
+  readonly origin?: IntentOrigin;
+  /**
+   * When the confirm token was minted and when it was consumed. A confirmation that took a
+   * millisecond was not read by a person, and this is where that shows.
+   */
+  readonly confirm?: { readonly mintedAtMs: number; readonly consumedAtMs: number };
+}
+
+export interface IntentOrigin {
+  /** `cli`, `serve-stdio`, or whatever an embedder names itself. */
+  readonly surface: string;
+  readonly ppid: number;
+}
+
+/**
+ * The provider process that changes infrastructure for one sequence. It can outlive its
+ * writer (the writer is killed, the provider finishes the apply), so the stack is owned
+ * while either of them is alive.
+ */
+export interface LedgerChild {
+  readonly seq: number;
+  readonly pid: number;
+  readonly processStart: string | null;
 }
 
 export interface LedgerOutcome {
@@ -50,16 +77,19 @@ export interface LedgerOutcome {
   readonly status: 'applied' | 'failed' | 'unknown';
   readonly finishedAtMs: number;
   readonly detail?: string;
+  /** The provider was asked to stop before it finished. Some resources may have changed. */
+  readonly interrupted?: true;
 }
 
 export interface LedgerEntry {
   readonly intent: LedgerIntent;
   readonly outcome?: LedgerOutcome;
+  readonly child?: LedgerChild;
 }
 
 const INTENT_RE = /^(\d{6})\.intent\.json$/;
 
-function seqName(seq: number, suffix: 'intent' | 'outcome'): string {
+function seqName(seq: number, suffix: 'intent' | 'outcome' | 'child'): string {
   return `${String(seq).padStart(6, '0')}.${suffix}.json`;
 }
 
@@ -86,13 +116,17 @@ export function assertSafeSpecPath(path: string): void {
  */
 function createExclusive(path: string, data: string): boolean {
   const tmp = `${path}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
+  const fd = openSync(tmp, 'wx', 0o600);
 
-  writeFileSync(tmp, data, { mode: 0o600 });
+  try {
+    writeSync(fd, data);
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
 
   try {
     linkSync(tmp, path);
-
-    return true;
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'EEXIST') {
       return false;
@@ -101,6 +135,24 @@ function createExclusive(path: string, data: string): boolean {
     throw err;
   } finally {
     unlinkSync(tmp);
+  }
+
+  // The record is the lock and the write-ahead log, so the name has to survive a power cut
+  // too: sync the directory that now holds it.
+  syncDir(dirname(path));
+
+  return true;
+}
+
+function syncDir(dir: string): void {
+  const fd = openSync(dir, 'r');
+
+  try {
+    fsyncSync(fd);
+  } catch {
+    // Some filesystems refuse fsync on a directory; the record itself is already synced.
+  } finally {
+    closeSync(fd);
   }
 }
 
@@ -141,13 +193,20 @@ export class StackLedger {
     }
 
     const intent = JSON.parse(readFileSync(intentPath, 'utf8')) as LedgerIntent;
-    const outcomePath = join(this.ledgerDir, seqName(seq, 'outcome'));
+    const outcome = this.readRecord<LedgerOutcome>(seq, 'outcome');
+    const child = this.readRecord<LedgerChild>(seq, 'child');
 
-    if (!existsSync(outcomePath)) {
-      return { intent };
-    }
+    return {
+      intent,
+      ...(outcome === undefined ? {} : { outcome }),
+      ...(child === undefined ? {} : { child }),
+    };
+  }
 
-    return { intent, outcome: JSON.parse(readFileSync(outcomePath, 'utf8')) as LedgerOutcome };
+  private readRecord<T>(seq: number, suffix: 'outcome' | 'child'): T | undefined {
+    const path = join(this.ledgerDir, seqName(seq, suffix));
+
+    return existsSync(path) ? (JSON.parse(readFileSync(path, 'utf8')) as T) : undefined;
   }
 
   head(): LedgerEntry | undefined {
@@ -163,6 +222,13 @@ export class StackLedger {
     const path = join(this.ledgerDir, seqName(intent.seq, 'intent'));
 
     return createExclusive(path, `${JSON.stringify(intent, null, 2)}\n`);
+  }
+
+  /** Records the provider process of `child.seq`. Written once, while the intent is open. */
+  recordChild(child: LedgerChild): boolean {
+    const path = join(this.ledgerDir, seqName(child.seq, 'child'));
+
+    return createExclusive(path, `${JSON.stringify(child, null, 2)}\n`);
   }
 
   /** Records the outcome of `outcome.seq`. False means one was already recorded. */

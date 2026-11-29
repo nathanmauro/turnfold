@@ -13,7 +13,12 @@ import {
   isValidStackId,
   safetyOf,
 } from '@agentic-sdk/core';
-import { type ConfirmBinding, consumeConfirmToken, mintConfirmToken } from '../infra/confirm.js';
+import {
+  type ConfirmBinding,
+  type ConfirmProof,
+  consumeConfirmToken,
+  mintConfirmToken,
+} from '../infra/confirm.js';
 import { type LedgerEntry, type LedgerIntent, StackLedger, restoreSpec } from '../infra/ledger.js';
 import { planHash, specDigest } from '../infra/planhash.js';
 import {
@@ -39,6 +44,10 @@ import { terraformProvider } from '../infra/terraform.js';
  * confirmation bound to exactly what will run, re-plan, claim, act, record.
  *
  * Slice 1 implements the infrastructure ops (Invariant #13). Session ops refuse `unsupported`.
+ *
+ * The claim (step C) is the point of no return. Before it, a caller can cancel and nothing
+ * has happened. After it, the authority owes the ledger an outcome and nothing short of
+ * SIGKILL stops it from recording one.
  */
 
 export interface AuthorityOptions {
@@ -53,6 +62,21 @@ export interface AuthorityOptions {
    * so a reused pid is not mistaken for a writer that is still alive.
    */
   readonly processStart?: (pid: number) => string | null;
+  /** Recorded on every intent as the surface that asked (`cli`, `serve-stdio`, ...). */
+  readonly surface?: string;
+}
+
+export interface ExecuteOptions {
+  /**
+   * Aborting before the ledger claim stops any plan in progress and refuses `cancelled`.
+   * After the claim it is ignored: a claimed apply runs to an outcome.
+   */
+  readonly cancel?: AbortSignal;
+  /**
+   * Aborting during an apply asks the provider to stop at its next safe point. The apply is
+   * recorded `failed` and `interrupted`; whatever it had changed stays changed.
+   */
+  readonly interrupt?: AbortSignal;
 }
 
 export type HeadStatus = 'none' | 'applied' | 'failed' | 'unknown' | 'in_progress' | 'in_doubt';
@@ -72,9 +96,12 @@ export interface InitStackInput {
 }
 
 export interface Authority {
-  execute(ref: ActionRef): Promise<ExecuteResult>;
+  execute(ref: ActionRef, opts?: ExecuteOptions): Promise<ExecuteResult>;
   /** Registers a stack and runs the provider's one-time init. The only way a stack exists. */
-  initStack(input: InitStackInput): Promise<{ record: StackRecord; log: string }>;
+  initStack(
+    input: InitStackInput,
+    opts?: Pick<ExecuteOptions, 'cancel'>
+  ): Promise<{ record: StackRecord; log: string }>;
   status(stack: string): StackStatus | null;
 }
 
@@ -108,7 +135,22 @@ const OP_ACTION: Readonly<Record<string, ActionId>> = {
 // by a throw between the claim and the outcome, so it is in doubt, not in progress.
 const inFlight = new Set<string>();
 
-function defaultProcessStart(pid: number): string | null {
+/**
+ * One lane per stack, per process. Everything that runs the provider goes through it in
+ * arrival order, so two requests never plan in one working directory at once. The ledger
+ * already makes a second claim impossible; the lane keeps the loser from running a provider
+ * at all.
+ */
+interface StackLane {
+  tail: Promise<unknown>;
+  users: number;
+  mutating: boolean;
+}
+
+const lanes = new Map<string, StackLane>();
+
+/** Start time of process `pid` as `ps` prints it, or null when it is not running. */
+export function processStartTime(pid: number): string | null {
   try {
     const out = execFileSync('ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8' });
 
@@ -155,7 +197,7 @@ export function createAuthority(opts: AuthorityOptions = {}): Authority {
   const stateDir = resolveStateDir(opts.stateDir);
   const now = opts.now ?? Date.now;
   const confirmTtlMs = opts.confirmTtlMs ?? DEFAULT_CONFIRM_TTL_MS;
-  const processStart = opts.processStart ?? defaultProcessStart;
+  const processStart = opts.processStart ?? processStartTime;
 
   const providers: Readonly<Record<string, InfraProvider>> = opts.providers ?? {
     terraform: terraformProvider({ binary: 'terraform' }),
@@ -163,8 +205,54 @@ export function createAuthority(opts: AuthorityOptions = {}): Authority {
   };
 
   const never = new AbortController().signal;
+  const origin = { surface: opts.surface ?? 'api', ppid: process.ppid };
 
   const flightKey = (stack: string, seq: number): string => `${stateDir}\0${stack}\0${seq}`;
+
+  /** True while `pid` is the same process that was recorded, not a later reuse of the pid. */
+  const isAlive = (pid: number, recordedStart: string | null): boolean => {
+    const liveStart = processStart(pid);
+
+    // With no recorded start time, a live pid is all there is to go on. Erring toward
+    // "alive" refuses a second writer; erring the other way would let one in.
+    return liveStart !== null && (recordedStart === null || liveStart === recordedStart);
+  };
+
+  /**
+   * Queues `task` behind whatever else this process is doing on the stack. A mutation never
+   * queues behind another mutation: it would only wait to be told its state version is stale.
+   */
+  const onStack = (
+    stack: string,
+    mutates: boolean,
+    task: () => Promise<ExecuteResult>
+  ): Promise<ExecuteResult> => {
+    const key = `${stateDir}\0${stack}`;
+    const lane = lanes.get(key) ?? { tail: Promise.resolve(), users: 0, mutating: false };
+
+    if (mutates && lane.mutating) {
+      return Promise.resolve(
+        refuse('owned_elsewhere', 'this process is already changing the stack')
+      );
+    }
+
+    lanes.set(key, lane);
+    lane.users += 1;
+    lane.mutating = lane.mutating || mutates;
+
+    const run = lane.tail.then(task);
+
+    lane.tail = run.catch(() => undefined);
+
+    return run.finally(() => {
+      lane.users -= 1;
+      lane.mutating = mutates ? false : lane.mutating;
+
+      if (lane.users === 0) {
+        lanes.delete(key);
+      }
+    });
+  };
 
   const headStatus = (stack: string, head: LedgerEntry | undefined): HeadStatus => {
     if (!head) {
@@ -181,13 +269,15 @@ export function createAuthority(opts: AuthorityOptions = {}): Authority {
       return inFlight.has(flightKey(stack, seq)) ? 'in_progress' : 'in_doubt';
     }
 
-    const liveStart = processStart(pid);
+    if (isAlive(pid, recordedStart)) {
+      return 'in_progress';
+    }
 
-    // With no recorded start time, a live pid is all there is to go on. Erring toward
-    // "in progress" refuses a second writer; erring the other way would let one in.
-    const sameProcess = recordedStart === null || liveStart === recordedStart;
+    // The writer is gone, but the provider it started can still be changing things: it runs
+    // in its own process group and survives its writer.
+    const child = head.child;
 
-    return liveStart !== null && sameProcess ? 'in_progress' : 'in_doubt';
+    return child && isAlive(child.pid, child.processStart) ? 'in_progress' : 'in_doubt';
   };
 
   /** G1: the stack must be registered here. The wire names a stack, never a path. */
@@ -226,22 +316,38 @@ export function createAuthority(opts: AuthorityOptions = {}): Authority {
    */
   const freshPlan = async (
     ctx: StackContext,
-    stateVersion: number
+    stateVersion: number,
+    cancel: AbortSignal
   ): Promise<FreshPlan | Refusal> => {
     const { provider, record, ledger } = ctx;
+
+    if (cancel.aborted) {
+      return cancelled();
+    }
+
     const files = await provider.specFiles(record.specRoot);
     const digest = specDigest(files);
 
     let plan: ProviderPlan;
 
     try {
-      plan = await provider.plan(record.specRoot, never);
+      plan = await provider.plan(record.specRoot, cancel);
     } catch (err) {
+      if (cancel.aborted) {
+        return cancelled();
+      }
+
       if (err instanceof InfraProviderError) {
         return refuse('plan_failed', err.message);
       }
 
       throw err;
+    }
+
+    if (cancel.aborted) {
+      await provider.discard(plan.handle);
+
+      return cancelled();
     }
 
     const digestAfter = specDigest(await provider.specFiles(record.specRoot));
@@ -283,9 +389,12 @@ export function createAuthority(opts: AuthorityOptions = {}): Authority {
 
   const isRefusal = (value: object): value is Refusal => 'ok' in value && value.ok === false;
 
-  const runPlan = async (ctx: StackContext): Promise<ExecuteResult> => {
+  const cancelled = (): Refusal =>
+    refuse('cancelled', 'the request was cancelled before anything was claimed');
+
+  const runPlan = async (ctx: StackContext, cancel: AbortSignal): Promise<ExecuteResult> => {
     const head = ctx.ledger.head();
-    const fresh = await freshPlan(ctx, head?.intent.seq ?? 0);
+    const fresh = await freshPlan(ctx, head?.intent.seq ?? 0, cancel);
 
     if (isRefusal(fresh)) {
       return fresh;
@@ -296,10 +405,10 @@ export function createAuthority(opts: AuthorityOptions = {}): Authority {
     return { ok: true, data: fresh.artifact };
   };
 
-  const runDrift = async (ctx: StackContext): Promise<ExecuteResult> => {
+  const runDrift = async (ctx: StackContext, cancel: AbortSignal): Promise<ExecuteResult> => {
     const entries = ctx.ledger.entries();
     const head = entries[entries.length - 1];
-    const fresh = await freshPlan(ctx, head?.intent.seq ?? 0);
+    const fresh = await freshPlan(ctx, head?.intent.seq ?? 0, cancel);
 
     if (isRefusal(fresh)) {
       return fresh;
@@ -362,7 +471,9 @@ export function createAuthority(opts: AuthorityOptions = {}): Authority {
   const runMutation = async (
     ctx: StackContext,
     ref: ActionRef,
-    op: Extract<Op, { op: 'infra_apply' | 'infra_revert' }>
+    op: Extract<Op, { op: 'infra_apply' | 'infra_revert' }>,
+    cancel: AbortSignal,
+    interrupt: AbortSignal
   ): Promise<ExecuteResult> => {
     const { ledger, provider, record } = ctx;
     const kind = op.op === 'infra_apply' ? 'apply' : 'revert';
@@ -376,6 +487,10 @@ export function createAuthority(opts: AuthorityOptions = {}): Authority {
 
     if (status === 'in_progress') {
       return refuse('owned_elsewhere', `sequence ${head?.intent.seq} is being applied`);
+    }
+
+    if (cancel.aborted) {
+      return cancelled();
     }
 
     if (head && status === 'in_doubt') {
@@ -413,13 +528,13 @@ export function createAuthority(opts: AuthorityOptions = {}): Authority {
 
     // G4: a presented token is consumed here, before the plan, so it is spent whatever
     // happens next.
-    const confirmed =
-      typeof ref.confirmToken === 'string' &&
-      expectedHash !== undefined &&
-      consumeConfirmToken(ctx.dir, ref.confirmToken, bindingFor(expectedHash), now());
+    const confirmed: ConfirmProof | null =
+      typeof ref.confirmToken === 'string' && expectedHash !== undefined
+        ? consumeConfirmToken(ctx.dir, ref.confirmToken, bindingFor(expectedHash), now())
+        : null;
 
     // G5: never trust a stored plan. Plan again and compare.
-    const fresh = await freshPlan(ctx, stateVersion);
+    const fresh = await freshPlan(ctx, stateVersion, cancel);
 
     if (isRefusal(fresh)) {
       return fresh;
@@ -457,6 +572,14 @@ export function createAuthority(opts: AuthorityOptions = {}): Authority {
       return { ok: false, reason: 'needs_confirmation', confirmToken, data: artifact };
     }
 
+    // The last moment a cancel counts. A caller that went away while the plan ran gets no
+    // intent written in its name.
+    if (cancel.aborted) {
+      await provider.discard(plan.handle);
+
+      return cancelled();
+    }
+
     // C: claim the next sequence. The spec is snapshotted now, from the bytes that were
     // planned, so a crash during the apply cannot lose the revision.
     const seq = stateVersion + 1;
@@ -474,6 +597,8 @@ export function createAuthority(opts: AuthorityOptions = {}): Authority {
       ...(targetRevision === undefined ? {} : { targetRevision }),
       summary: artifact.summary,
       changes: artifact.changes,
+      origin,
+      confirm: confirmed,
     };
 
     if (!ledger.claim(intent)) {
@@ -488,24 +613,37 @@ export function createAuthority(opts: AuthorityOptions = {}): Authority {
 
     inFlight.add(flight);
 
+    // The provider runs in its own process group and can outlive this process. Its pid goes
+    // in the ledger so the stack stays owned until it, too, is gone.
+    const onChild = (pid: number): void => {
+      try {
+        ledger.recordChild({ seq, pid, processStart: processStart(pid) });
+      } catch {
+        // The apply is already running; failing to note its pid must not abandon it.
+      }
+    };
+
     let applied: { ok: boolean; log: string };
 
     try {
-      applied = await provider.apply(plan.handle, never);
+      applied = await provider.apply(plan.handle, { interrupt, onChild });
     } catch (err) {
       applied = { ok: false, log: err instanceof Error ? err.message : String(err) };
     }
 
     // O: record what happened. A failed apply may have changed some resources; there is no
     // automatic rollback, and the next plan diffs against whatever is live.
-    ledger.conclude({
-      seq,
-      status: applied.ok ? 'applied' : 'failed',
-      finishedAtMs: now(),
-      ...(applied.ok ? {} : { detail: applied.log.slice(-4000) }),
-    });
-
-    inFlight.delete(flight);
+    try {
+      ledger.conclude({
+        seq,
+        status: applied.ok ? 'applied' : 'failed',
+        finishedAtMs: now(),
+        ...(applied.ok ? {} : { detail: applied.log.slice(-4000) }),
+        ...(!applied.ok && interrupt.aborted ? { interrupted: true as const } : {}),
+      });
+    } finally {
+      inFlight.delete(flight);
+    }
 
     await provider.discard(plan.handle);
 
@@ -547,8 +685,10 @@ export function createAuthority(opts: AuthorityOptions = {}): Authority {
     return null;
   };
 
-  const execute = async (ref: ActionRef): Promise<ExecuteResult> => {
+  const execute = async (ref: ActionRef, runOpts: ExecuteOptions = {}): Promise<ExecuteResult> => {
     const op = ref?.op;
+    const cancel = runOpts.cancel ?? never;
+    const interrupt = runOpts.interrupt ?? never;
 
     if (!op || typeof op !== 'object' || !(op.op in OP_ACTION)) {
       return refuse('unsupported', 'only infrastructure ops are implemented');
@@ -561,9 +701,9 @@ export function createAuthority(opts: AuthorityOptions = {}): Authority {
     }
 
     const target: unknown = ref.target;
-    const stack =
+    const stackId =
       typeof target === 'object' && target !== null && 'stack' in target ? target.stack : undefined;
-    const ctx = resolveStack(stack);
+    const ctx = resolveStack(stackId);
 
     if (isRefusal(ctx)) {
       return ctx;
@@ -572,19 +712,24 @@ export function createAuthority(opts: AuthorityOptions = {}): Authority {
     // Safety is recomputed here from the op; a client's idea of it is never read.
     const safety = safetyOf({ kind: 'invoke', ref, cliArgv: [] });
 
+    const stack = ctx.record.stack;
+
     if (safety.readOnly) {
-      return op.op === 'infra_drift' ? runDrift(ctx) : runPlan(ctx);
+      return onStack(stack, false, () =>
+        op.op === 'infra_drift' ? runDrift(ctx, cancel) : runPlan(ctx, cancel)
+      );
     }
 
     if (op.op === 'infra_apply' || op.op === 'infra_revert') {
-      return runMutation(ctx, ref, op);
+      return onStack(stack, true, () => runMutation(ctx, ref, op, cancel, interrupt));
     }
 
     return refuse('unsupported');
   };
 
   const initStack = async (
-    input: InitStackInput
+    input: InitStackInput,
+    initOpts: Pick<ExecuteOptions, 'cancel'> = {}
   ): Promise<{ record: StackRecord; log: string }> => {
     const provider = providers[input.provider];
 
@@ -598,7 +743,7 @@ export function createAuthority(opts: AuthorityOptions = {}): Authority {
       return { record, log: '' };
     }
 
-    const initialized = await provider.init(record.specRoot, never);
+    const initialized = await provider.init(record.specRoot, initOpts.cancel ?? never);
 
     if (!initialized.ok) {
       throw new InfraProviderError(initialized.log);
@@ -629,6 +774,6 @@ export function createAuthority(opts: AuthorityOptions = {}): Authority {
 }
 
 /** Executes against the default authority (`AGENTIC_STATE_DIR` or `~/.agentic/state`). */
-export function execute(ref: ActionRef): Promise<ExecuteResult> {
-  return createAuthority().execute(ref);
+export function execute(ref: ActionRef, opts?: ExecuteOptions): Promise<ExecuteResult> {
+  return createAuthority().execute(ref, opts);
 }

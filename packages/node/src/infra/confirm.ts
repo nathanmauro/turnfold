@@ -24,7 +24,14 @@ export interface ConfirmBinding {
 interface StoredToken {
   readonly tokenHash: string;
   readonly bind: string;
+  readonly mintedAtMs?: number;
   readonly expiresAtMs: number;
+}
+
+/** What a consumed token proves, for the ledger: when it was asked for and when it was used. */
+export interface ConfirmProof {
+  readonly mintedAtMs: number;
+  readonly consumedAtMs: number;
 }
 
 function bindingDigest(binding: ConfirmBinding): string {
@@ -43,6 +50,7 @@ export function mintConfirmToken(
   const stored: StoredToken = {
     tokenHash: sha256Hex(token),
     bind: bindingDigest(binding),
+    mintedAtMs: nowMs,
     expiresAtMs: nowMs + ttlMs,
   };
 
@@ -52,20 +60,21 @@ export function mintConfirmToken(
 }
 
 /**
- * Consumes the outstanding token and says whether `token` was it, unexpired, for exactly
- * `binding`. The successful unlink is the consume: presenting any token burns the outstanding
- * one whatever happens next, and of two racing callers only one can win the unlink.
+ * Consumes the outstanding token and returns a proof when `token` was it, unexpired, for
+ * exactly `binding`; null otherwise. The successful unlink is the consume: presenting any
+ * token burns the outstanding one whatever happens next, and of two racing callers only one
+ * can win the unlink.
  */
 export function consumeConfirmToken(
   dir: string,
   token: string,
   binding: ConfirmBinding,
   nowMs: number
-): boolean {
+): ConfirmProof | null {
   const file = join(dir, CONFIRM_FILE);
 
   if (!existsSync(file)) {
-    return false;
+    return null;
   }
 
   let stored: StoredToken;
@@ -74,15 +83,19 @@ export function consumeConfirmToken(
     stored = JSON.parse(readFileSync(file, 'utf8')) as StoredToken;
     unlinkSync(file);
   } catch {
-    return false;
+    return null;
   }
 
   const presented = Buffer.from(sha256Hex(token), 'hex');
   const expected = Buffer.from(String(stored.tokenHash), 'hex');
 
   if (presented.length !== expected.length || !timingSafeEqual(presented, expected)) {
-    return false;
+    return null;
   }
 
-  return stored.bind === bindingDigest(binding) && nowMs < stored.expiresAtMs;
+  if (stored.bind !== bindingDigest(binding) || nowMs >= stored.expiresAtMs) {
+    return null;
+  }
+
+  return { mintedAtMs: stored.mintedAtMs ?? nowMs, consumedAtMs: nowMs };
 }

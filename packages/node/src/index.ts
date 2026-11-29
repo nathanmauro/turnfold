@@ -9,3 +9,4 @@ export * from './infra/stack.js';
 export * from './infra/ledger.js';
 export * from './infra/confirm.js';
 export * from './infra/terraform.js';
+export * from './infra/run.js';

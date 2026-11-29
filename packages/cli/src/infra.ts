@@ -21,6 +21,10 @@ import type { CliIo } from './cli.js';
 export interface InfraCliOptions {
   /** Tests inject an authority with a fake provider and a scratch state dir. */
   readonly authority?: Authority;
+  /** Aborted by the first stop signal: nothing that has not claimed a sequence goes on. */
+  readonly cancel?: AbortSignal;
+  /** Aborted by a repeated stop signal: the provider is asked to stop at a safe point. */
+  readonly interrupt?: AbortSignal;
 }
 
 export const INFRA_EXIT = {
@@ -230,7 +234,8 @@ export async function runInfraCli(
   }
 
   const { values, json } = parsed;
-  const authority = opts.authority ?? createAuthority();
+  const authority = opts.authority ?? createAuthority({ surface: 'cli' });
+  const control = { cancel: opts.cancel, interrupt: opts.interrupt };
 
   try {
     if (verb === 'init') {
@@ -242,7 +247,7 @@ export async function runInfraCli(
         return usage('init needs --stack, --provider and --spec');
       }
 
-      const { record } = await authority.initStack({ stack, provider, specRoot });
+      const { record } = await authority.initStack({ stack, provider, specRoot }, control);
 
       if (json) {
         emitJson(io, { stack: record });
@@ -294,7 +299,8 @@ export async function runInfraCli(
     }
 
     if (verb === 'plan') {
-      const result = await authority.execute(makeRef('infraPlan', stack, { op: 'infra_plan' }, 0));
+      const ref = makeRef('infraPlan', stack, { op: 'infra_plan' }, 0);
+      const result = await authority.execute(ref, control);
 
       if (!result.ok) {
         return reportFailure(io, json, result, () => '');
@@ -322,9 +328,8 @@ export async function runInfraCli(
     }
 
     if (verb === 'drift') {
-      const result = await authority.execute(
-        makeRef('infraDrift', stack, { op: 'infra_drift' }, 0)
-      );
+      const ref = makeRef('infraDrift', stack, { op: 'infra_drift' }, 0);
+      const result = await authority.execute(ref, control);
 
       if (!result.ok) {
         return reportFailure(io, json, result, () => '');
@@ -393,7 +398,7 @@ export async function runInfraCli(
           `--plan ${plan.planHash} --confirm ${token}`;
       }
 
-      const result = await authority.execute(ref);
+      const result = await authority.execute(ref, control);
 
       if (!result.ok) {
         const code = reportFailure(io, json, result, confirmArgv);

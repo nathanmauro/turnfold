@@ -1,9 +1,9 @@
-import { execFile } from 'node:child_process';
 import { lstatSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { canonicalJson, fingerprintChange } from './planhash.js';
 import {
+  type ApplyContext,
   type InfraChange,
   type InfraChangeAction,
   type InfraProvider,
@@ -12,6 +12,7 @@ import {
   type ProviderPlan,
   type SpecFile,
 } from './provider.js';
+import { runIsolated } from './run.js';
 
 export interface TerraformProviderOptions {
   /** `terraform` or `tofu`; both speak the same plan-file and `show -json` contract. */
@@ -20,12 +21,6 @@ export interface TerraformProviderOptions {
   readonly id?: string;
   /** Base environment for the child. Defaults to `process.env`. */
   readonly env?: NodeJS.ProcessEnv;
-}
-
-interface RunResult {
-  readonly code: number;
-  readonly stdout: string;
-  readonly stderr: string;
 }
 
 interface TerraformHandle {
@@ -54,8 +49,6 @@ const SPEC_EXACT = new Set(['.terraform.lock.hcl']);
 
 // `.terraform` holds provider binaries and can hold a state copy; neither is spec.
 const SKIPPED_DIRS = new Set(['.terraform', '.git', 'node_modules']);
-
-const MAX_OUTPUT_BYTES = 256 * 1024 * 1024;
 
 function isSpecFileName(name: string): boolean {
   return SPEC_EXACT.has(name) || SPEC_SUFFIXES.some((suffix) => name.endsWith(suffix));
@@ -220,27 +213,27 @@ export function terraformProvider(opts: TerraformProviderOptions = {}): InfraPro
   const binary = opts.binary ?? 'terraform';
   const id = opts.id ?? (binary.endsWith('tofu') ? 'opentofu' : 'terraform');
 
-  const run = (specRoot: string, args: readonly string[], signal: AbortSignal) =>
-    new Promise<RunResult>((resolve, reject) => {
-      // argv only, never a shell string; `-chdir` keeps the working directory explicit.
-      const argv = [`-chdir=${specRoot}`, ...args];
-
-      const options = {
-        env: childEnv(opts.env ?? process.env),
-        maxBuffer: MAX_OUTPUT_BYTES,
-        signal,
-      };
-
-      execFile(binary, argv, options, (err, stdout, stderr) => {
-        if (err && typeof err.code !== 'number') {
-          reject(new InfraProviderError(`${binary} could not run: ${err.message}`));
-
-          return;
-        }
-
-        resolve({ code: err ? (err.code as number) : 0, stdout, stderr });
-      });
+  // argv only, never a shell string; `-chdir` keeps the working directory explicit.
+  const run = (
+    specRoot: string,
+    args: readonly string[],
+    control: { cancel?: AbortSignal; interrupt?: AbortSignal; onChild?: (pid: number) => void }
+  ) =>
+    runIsolated(binary, [`-chdir=${specRoot}`, ...args], {
+      env: childEnv(opts.env ?? process.env),
+      ...control,
     });
+
+  // A plan changes nothing, so cancelling one is a kill. An apply is never killed.
+  const runPlanStep = async (specRoot: string, args: readonly string[], cancel: AbortSignal) => {
+    const result = await run(specRoot, args, { cancel });
+
+    if (result.stopped) {
+      throw new InfraProviderError(`${binary} ${args[0]} was cancelled`);
+    }
+
+    return result;
+  };
 
   const discardHandle = (handle: TerraformHandle): void => {
     rmSync(handle.planDir, { recursive: true, force: true });
@@ -257,13 +250,13 @@ export function terraformProvider(opts: TerraformProviderOptions = {}): InfraPro
       return files;
     },
 
-    async plan(specRoot: string, signal: AbortSignal): Promise<ProviderPlan> {
+    async plan(specRoot: string, cancel: AbortSignal): Promise<ProviderPlan> {
       // mkdtemp creates the directory 0700; the plan file can hold secrets in clear.
       const planDir = mkdtempSync(join(tmpdir(), 'agentic-plan-'));
       const handle: TerraformHandle = { specRoot, planDir, planFile: join(planDir, 'plan.tfplan') };
 
       try {
-        const planned = await run(
+        const planned = await runPlanStep(
           specRoot,
           [
             'plan',
@@ -273,7 +266,7 @@ export function terraformProvider(opts: TerraformProviderOptions = {}): InfraPro
             '-detailed-exitcode',
             `-out=${handle.planFile}`,
           ],
-          signal
+          cancel
         );
 
         // -detailed-exitcode: 0 is no changes, 2 is changes, anything else is a failure.
@@ -281,7 +274,7 @@ export function terraformProvider(opts: TerraformProviderOptions = {}): InfraPro
           throw new InfraProviderError(planned.stderr.trim() || planned.stdout.trim());
         }
 
-        const shown = await run(specRoot, ['show', '-json', handle.planFile], signal);
+        const shown = await runPlanStep(specRoot, ['show', '-json', handle.planFile], cancel);
 
         if (shown.code !== 0) {
           throw new InfraProviderError(shown.stderr.trim());
@@ -295,15 +288,16 @@ export function terraformProvider(opts: TerraformProviderOptions = {}): InfraPro
       }
     },
 
-    async apply(rawHandle: unknown, signal: AbortSignal): Promise<ProviderApplyResult> {
+    async apply(rawHandle: unknown, ctx: ApplyContext): Promise<ProviderApplyResult> {
       const handle = rawHandle as TerraformHandle;
 
       // A saved plan applies exactly what was planned; Terraform itself refuses it when the
-      // state moved since ("Saved plan is stale").
+      // state moved since ("Saved plan is stale"). An interrupt is one SIGINT: Terraform
+      // finishes the resource it is on, writes its state and exits non-zero.
       const applied = await run(
         handle.specRoot,
         ['apply', '-input=false', '-no-color', '-lock-timeout=0s', handle.planFile],
-        signal
+        { interrupt: ctx.interrupt, onChild: ctx.onChild }
       );
 
       return { ok: applied.code === 0, log: `${applied.stdout}${applied.stderr}`.trim() };
@@ -313,8 +307,8 @@ export function terraformProvider(opts: TerraformProviderOptions = {}): InfraPro
       discardHandle(rawHandle as TerraformHandle);
     },
 
-    async init(specRoot: string, signal: AbortSignal): Promise<ProviderApplyResult> {
-      const initialized = await run(specRoot, ['init', '-input=false', '-no-color'], signal);
+    async init(specRoot: string, cancel: AbortSignal): Promise<ProviderApplyResult> {
+      const initialized = await run(specRoot, ['init', '-input=false', '-no-color'], { cancel });
 
       return {
         ok: initialized.code === 0,

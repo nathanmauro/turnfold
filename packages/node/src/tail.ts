@@ -4,6 +4,7 @@ import type { FoldDiagnostics } from '@agentic-sdk/core';
 import type { Fold, FoldEvent } from '@agentic-sdk/core/fold';
 
 const HEAD_HASH_BYTES = 4096;
+const TAIL_HASH_BYTES = 65_536;
 const READ_CHUNK_BYTES = 65_536;
 
 export interface ByteLine {
@@ -80,6 +81,11 @@ export interface TailCursor {
   readonly size: number;
   readonly headHashBytes: number;
   readonly headHash: string;
+  /**
+   * sha256 of the bytes just before `offset` (up to 64 KiB). The head hash alone cannot see
+   * a rewrite that keeps the first block, and a resident process holds cursors for hours.
+   */
+  readonly tailHash?: string;
   readonly offset: number;
   readonly foldVersion: number;
   readonly snapshot: string;
@@ -90,6 +96,7 @@ export type RefoldReason =
   | 'dev_ino_changed'
   | 'file_shrank'
   | 'head_hash_changed'
+  | 'tail_hash_changed'
   | 'version_changed'
   | 'corrupt_snapshot';
 
@@ -130,6 +137,32 @@ export function computeHeadHashFromFd(
     bytes: readTotal,
     hash: createHash('sha256').update(buf.subarray(0, readTotal)).digest('hex'),
   };
+}
+
+/** Hashes the (up to 64 KiB of) bytes that end at `offset`: the last thing a cursor consumed. */
+function computeTailHashFromFd(fd: number, offset: number): string {
+  const len = Math.min(TAIL_HASH_BYTES, offset);
+  const hash = createHash('sha256');
+
+  if (len <= 0) {
+    return hash.digest('hex');
+  }
+
+  const buf = Buffer.allocUnsafe(len);
+  const start = offset - len;
+  let readTotal = 0;
+
+  while (readTotal < len) {
+    const n = readSync(fd, buf, readTotal, len - readTotal, start + readTotal);
+
+    if (n <= 0) {
+      break;
+    }
+
+    readTotal += n;
+  }
+
+  return hash.update(buf.subarray(0, readTotal)).digest('hex');
 }
 
 function getDiag(state: unknown): FoldDiagnostics | null {
@@ -189,10 +222,18 @@ export function foldFileIncremental<S>(
           ? currentHead
           : computeHeadHashFromFd(fd, size, prevCursor.headHashBytes);
 
+      const tailMoved =
+        prevCursor.tailHash !== undefined &&
+        prevCursor.tailHash !== computeTailHashFromFd(fd, prevCursor.offset);
+
       if (prevCursor.headHash !== checkHead.hash) {
         state = fold.init();
         refolded = true;
         refoldReason = 'head_hash_changed';
+      } else if (tailMoved) {
+        state = fold.init();
+        refolded = true;
+        refoldReason = 'tail_hash_changed';
       } else {
         try {
           state = fold.restore(prevCursor.snapshot);
@@ -254,13 +295,16 @@ export function foldFileIncremental<S>(
       diagAfter.lines += 1;
     }
 
+    const committedOffset = splitter.committedOffset();
+
     const cursor: TailCursor = {
       dev,
       ino,
       size,
       headHashBytes: currentHead.bytes,
       headHash: currentHead.hash,
-      offset: splitter.committedOffset(),
+      tailHash: computeTailHashFromFd(fd, committedOffset),
+      offset: committedOffset,
       foldVersion: fold.version,
       snapshot: fold.snapshot(state),
     };
@@ -325,4 +369,72 @@ export function foldBufferWithChunks<S>(
   }
 
   return { state, events, pendingPartialBytes };
+}
+
+export interface TailCursorCacheOptions {
+  readonly maxEntries?: number;
+  /** Budget for all snapshots together, in UTF-16 code units. */
+  readonly maxUnits?: number;
+}
+
+/**
+ * In-memory cursors for a resident process, least recently used first out. It only changes
+ * latency: every cursor is validated against the file before it is trusted, and a miss is a
+ * full fold with the same answer (Invariant #2).
+ */
+export class TailCursorCache {
+  private readonly cursors = new Map<string, TailCursor>();
+  private readonly maxEntries: number;
+  private readonly maxUnits: number;
+  private units = 0;
+
+  constructor(opts: TailCursorCacheOptions = {}) {
+    this.maxEntries = opts.maxEntries ?? 64;
+    this.maxUnits = opts.maxUnits ?? 32 * 1024 * 1024;
+  }
+
+  get size(): number {
+    return this.cursors.size;
+  }
+
+  get(path: string): TailCursor | undefined {
+    const cursor = this.cursors.get(path);
+
+    if (cursor) {
+      // Re-insert so the Map's insertion order is the recency order.
+      this.cursors.delete(path);
+      this.cursors.set(path, cursor);
+    }
+
+    return cursor;
+  }
+
+  set(path: string, cursor: TailCursor): void {
+    this.delete(path);
+
+    // One snapshot over the whole budget would evict everything and still not fit.
+    if (cursor.snapshot.length > this.maxUnits) {
+      return;
+    }
+
+    this.cursors.set(path, cursor);
+    this.units += cursor.snapshot.length;
+
+    for (const oldest of this.cursors.keys()) {
+      if (this.cursors.size <= this.maxEntries && this.units <= this.maxUnits) {
+        break;
+      }
+
+      this.delete(oldest);
+    }
+  }
+
+  delete(path: string): void {
+    const cursor = this.cursors.get(path);
+
+    if (cursor) {
+      this.units -= cursor.snapshot.length;
+      this.cursors.delete(path);
+    }
+  }
 }

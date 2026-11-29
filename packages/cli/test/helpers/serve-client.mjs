@@ -1,0 +1,138 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { PassThrough } from 'node:stream';
+import { fileURLToPath } from 'node:url';
+
+export const SERVE_CHILD = fileURLToPath(new URL('./serve-child.mjs', import.meta.url));
+export const AE_BIN = fileURLToPath(new URL('../../dist/cli.js', import.meta.url));
+
+const ACTION_IDS = {
+  infra_plan: 'infraPlan',
+  infra_apply: 'infraApply',
+  infra_revert: 'infraRevert',
+  infra_drift: 'infraDrift',
+};
+
+export function makeRef(op, stateVersion = 0, confirmToken = undefined, stack = 'demo') {
+  return {
+    actionId: ACTION_IDS[op.op],
+    subject: `infra://stack/${stack}`,
+    target: { stack },
+    op,
+    stateVersion,
+    argsHash: '',
+    ...(confirmToken === undefined ? {} : { confirmToken }),
+  };
+}
+
+/**
+ * Speaks the wire to anything with an input to write and an output to read: reads lines,
+ * checks every one is a well-formed response, and matches them to requests by id.
+ */
+export function wireClient(input, output) {
+  const lines = [];
+  const waiting = new Map();
+  let nextId = 1;
+  let rest = '';
+
+  output.setEncoding('utf8');
+
+  output.on('data', (chunk) => {
+    rest += chunk;
+
+    for (;;) {
+      const newline = rest.indexOf('\n');
+
+      if (newline < 0) {
+        break;
+      }
+
+      const response = JSON.parse(rest.slice(0, newline));
+
+      rest = rest.slice(newline + 1);
+
+      // Every line the server writes is a response in the one schema.
+      assert.equal(response.schema, 'agentic/1');
+      assert.equal(typeof response.ok, 'boolean');
+      assert.equal('result' in response, response.ok);
+      assert.equal('error' in response, !response.ok);
+
+      lines.push(response);
+      waiting.get(JSON.stringify(response.id))?.(response);
+    }
+  });
+
+  const responseFor = (id) => {
+    const key = JSON.stringify(id);
+    const already = lines.find((line) => JSON.stringify(line.id) === key);
+
+    if (already) {
+      return Promise.resolve(already);
+    }
+
+    return new Promise((resolve) => waiting.set(key, resolve));
+  };
+
+  const client = {
+    lines,
+    responseFor,
+
+    /** Writes raw bytes: for requests the protocol does not allow. */
+    raw: (text) => input.write(text),
+
+    send(method, params, id = nextId++) {
+      input.write(`${JSON.stringify({ id, method, ...(params ? { params } : {}) })}\n`);
+
+      return responseFor(id);
+    },
+
+    /** Sends and returns the result, failing the test on a transport error. */
+    async call(method, params) {
+      const response = await client.send(method, params);
+
+      assert.equal(response.ok, true, JSON.stringify(response.error));
+
+      return response.result;
+    },
+
+    async execute(ref) {
+      return (await client.call('execute', { ref })).result;
+    },
+
+    end: () => input.end(),
+  };
+
+  return client;
+}
+
+/** A server in this process, on in-memory streams. */
+export function inProcess(serve, options = {}) {
+  const input = new PassThrough();
+  const output = new PassThrough();
+  const server = serve({ input, output, ...options });
+
+  return { ...wireClient(input, output), server, input, output };
+}
+
+/** A server in its own process: `node <script> serve <args>`. */
+export function spawnServer(script, args, env = {}) {
+  const child = spawn(process.execPath, [script, 'serve', ...args], {
+    env: { ...process.env, ...env },
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+
+  let stderr = '';
+
+  child.stderr.setEncoding('utf8');
+  child.stderr.on('data', (chunk) => {
+    stderr += chunk;
+  });
+
+  // A test that closes the pipe on purpose must not die of the EPIPE it caused.
+  child.stdin.on('error', () => undefined);
+
+  const exited = once(child, 'close').then(([code, signal]) => ({ code, signal, stderr }));
+
+  return { ...wireClient(child.stdin, child.stdout), child, exited, stderr: () => stderr };
+}

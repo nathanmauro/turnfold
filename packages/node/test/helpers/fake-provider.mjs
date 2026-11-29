@@ -1,6 +1,6 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { canonicalJson, fingerprintChange } from '../../dist/index.js';
+import { InfraProviderError, canonicalJson, fingerprintChange } from '../../dist/index.js';
 
 /**
  * A file-backed InfraProvider for tests. The spec is `spec.json` ({ files: { name: content } })
@@ -37,9 +37,68 @@ export function writeSpec(specRoot, files) {
   writeFileSync(join(specRoot, 'spec.json'), `${JSON.stringify({ files }, null, 2)}\n`);
 }
 
-export function fakeProvider({ liveDir, metaDir, crashAfterApply = false, failOn = null, onPlan = null }) {
+/** What the provider did, in order: one JSON object per line of `events.log`. */
+export function readEvents(metaDir) {
+  const log = join(metaDir, 'events.log');
+
+  if (!existsSync(log)) {
+    return [];
+  }
+
+  return readFileSync(log, 'utf8')
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => JSON.parse(line));
+}
+
+/** Resolves true when `signal` aborts first, false when `ms` passes first. */
+function sleepUnless(ms, signal) {
+  return new Promise((resolve) => {
+    if (signal?.aborted) {
+      resolve(true);
+
+      return;
+    }
+
+    if (ms <= 0) {
+      resolve(false);
+
+      return;
+    }
+
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve(true);
+    };
+
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve(false);
+    }, ms);
+
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+export function fakeProvider({
+  liveDir,
+  metaDir,
+  crashAfterApply = false,
+  failOn = null,
+  onPlan = null,
+  planDelayMs = 0,
+  applyDelayMs = 0,
+}) {
   mkdirSync(liveDir, { recursive: true });
   mkdirSync(metaDir, { recursive: true });
+
+  // How many plans and applies this provider is inside right now. A correct authority
+  // never lets it pass 1 for one stack in one process.
+  let active = 0;
+
+  const note = (event) => {
+    appendFileSync(join(metaDir, 'events.log'), `${JSON.stringify({ event, pid: process.pid, active })}\n`);
+  };
 
   return {
     id: 'fake',
@@ -50,7 +109,22 @@ export function fakeProvider({ liveDir, metaDir, crashAfterApply = false, failOn
       return existsSync(path) ? [{ path: 'spec.json', bytes: readFileSync(path) }] : [];
     },
 
-    async plan(specRoot) {
+    async plan(specRoot, cancel) {
+      active += 1;
+      note('plan-start');
+
+      const wasCancelled = await sleepUnless(planDelayMs, cancel);
+
+      active -= 1;
+
+      if (wasCancelled) {
+        note('plan-cancelled');
+
+        throw new InfraProviderError('the plan was cancelled');
+      }
+
+      note('plan-end');
+
       const desired = JSON.parse(readFileSync(join(specRoot, 'spec.json'), 'utf8')).files;
       const observed = readLive(liveDir);
       const names = [...new Set([...Object.keys(desired), ...Object.keys(observed)])].sort();
@@ -80,13 +154,29 @@ export function fakeProvider({ liveDir, metaDir, crashAfterApply = false, failOn
       return { changes, handle: { observed: canonicalJson(observed), desired } };
     },
 
-    async apply(handle) {
+    async apply(handle, ctx) {
       // The provider contract: apply exactly the planned change set, or fail.
       if (canonicalJson(readLive(liveDir)) !== handle.observed) {
         return { ok: false, log: 'live state moved since the plan' };
       }
 
       appendFileSync(join(metaDir, 'applies.log'), `${process.pid}\n`);
+
+      active += 1;
+      note('apply-start');
+
+      // The delay stands for the work before the provider's first safe point.
+      const wasInterrupted = await sleepUnless(applyDelayMs, ctx?.interrupt);
+
+      active -= 1;
+
+      if (wasInterrupted) {
+        note('apply-interrupted');
+
+        return { ok: false, log: 'interrupted before any resource changed' };
+      }
+
+      note('apply-end');
 
       const observed = JSON.parse(handle.observed);
 

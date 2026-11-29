@@ -8,7 +8,7 @@ import {
   statSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, join, sep } from 'node:path';
 import {
   type BlobHandle,
   type CommandFact,
@@ -24,9 +24,19 @@ import {
   makeSessionUri,
   sanitizeDisplayText,
 } from '@agentic-sdk/core';
-import { type ClaudeBlobLocator, claudeFold, materializeClaudeFold } from '@agentic-sdk/core/fold';
+import {
+  type ClaudeBlobLocator,
+  type ClaudeFoldState,
+  claudeFold,
+  materializeClaudeFold,
+} from '@agentic-sdk/core/fold';
 import { BlobStore } from './blob.js';
-import { ByteLineSplitter, foldFileIncremental } from './tail.js';
+import {
+  ByteLineSplitter,
+  type FoldFileResult,
+  type TailCursorCache,
+  foldFileIncremental,
+} from './tail.js';
 
 export interface DiscoveredTranscript {
   readonly path: string;
@@ -465,11 +475,30 @@ function discoverSubagentFiles(
   return out;
 }
 
+export interface ClaudeTranscriptAdapterOptions {
+  readonly roots?: readonly string[];
+  /**
+   * Cursors kept between loads, for a resident process: a session that only grew is folded
+   * from where the last load stopped. Without it every load folds the whole file.
+   */
+  readonly cursors?: TailCursorCache;
+}
+
 export class ClaudeTranscriptAdapter {
   private readonly customRoots?: readonly string[];
+  private readonly cursors?: TailCursorCache;
 
-  constructor(opts?: { roots?: readonly string[] }) {
+  constructor(opts?: ClaudeTranscriptAdapterOptions) {
     this.customRoots = opts?.roots;
+    this.cursors = opts?.cursors;
+  }
+
+  private foldTranscript(path: string): FoldFileResult<ClaudeFoldState> {
+    const folded = foldFileIncremental(path, claudeFold, this.cursors?.get(path));
+
+    this.cursors?.set(path, folded.cursor);
+
+    return folded;
   }
 
   listSessions(opts?: {
@@ -511,20 +540,32 @@ export class ClaudeTranscriptAdapter {
       return sessionIdOrPath;
     }
 
+    return this.resolveSessionId(sessionIdOrPath, roots);
+  }
+
+  /**
+   * Resolves a session id, or a unique prefix of one, among the transcripts under the
+   * registered roots. The input is never treated as a path, and a transcript that is a
+   * symlink out of its root does not resolve: this is the lookup a wire surface gets.
+   */
+  resolveSessionId(sessionId: string, roots?: readonly string[]): string | null {
     const discovered = discoverSessionFiles(roots ?? this.customRoots);
-    const exact = discovered.find((d) => d.sessionId === sessionIdOrPath);
+    const exact = discovered.find((d) => d.sessionId === sessionId);
+    const prefixMatches = exact ? [] : discovered.filter((d) => d.sessionId.startsWith(sessionId));
+    const match = exact ?? (prefixMatches.length === 1 ? prefixMatches[0] : undefined);
 
-    if (exact) {
-      return exact.path;
+    if (!match) {
+      return null;
     }
 
-    const prefixMatches = discovered.filter((d) => d.sessionId.startsWith(sessionIdOrPath));
+    try {
+      const projectsDir = realpathSync(projectsDirForRoot(match.rootDir));
+      const contained = realpathSync(match.path).startsWith(projectsDir + sep);
 
-    if (prefixMatches.length === 1) {
-      return prefixMatches[0].path;
+      return contained ? match.path : null;
+    } catch {
+      return null;
     }
-
-    return null;
   }
 
   loadSession(
@@ -538,7 +579,7 @@ export class ClaudeTranscriptAdapter {
       throw new Error(`Session not found: ${sessionIdOrPath}`);
     }
 
-    const folded = foldFileIncremental(sourcePath, claudeFold);
+    const folded = this.foldTranscript(sourcePath);
     const mat = materializeClaudeFold(folded.state);
 
     const discoveredRoots = discoverClaudeRoots(activeRoots);
@@ -563,7 +604,7 @@ export class ClaudeTranscriptAdapter {
 
     if (opts?.includeSubagents) {
       for (const sub of discoverSubagentFiles(sourcePath)) {
-        const subFolded = foldFileIncremental(sub.path, claudeFold);
+        const subFolded = this.foldTranscript(sub.path);
 
         if (!subFolded.state.agentId) {
           subFolded.state.agentId = sub.agentId;

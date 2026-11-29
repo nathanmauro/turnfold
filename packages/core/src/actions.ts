@@ -76,6 +76,8 @@ export type RefusalCode =
   | 'spec_dirty'
   // The provider could not produce a plan. Nothing was changed.
   | 'plan_failed'
+  // The caller went away or asked to stop before anything was claimed. Nothing was changed.
+  | 'cancelled'
   | 'imperative_infra_mutation';
 
 export interface Safety {
