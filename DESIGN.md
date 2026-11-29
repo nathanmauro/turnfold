@@ -1811,6 +1811,7 @@ migrations.
 ├── pnpm-workspace.yaml
 ├── tsconfig.base.json / tsconfig.json
 ├── DESIGN.md                 # This specification
+├── LICENSE                   # Apache-2.0, the text from apache.org unchanged
 ├── contract/                 # the kit: everything a client in any language needs (§3.3.2)
 │   ├── agentic-1.schema.json # the published contract for agentic/1; the source
 │   ├── frozen/               # every frozen revision, byte for byte (agentic-1.r1.schema.json)
@@ -2424,6 +2425,12 @@ The 11 mutants of these fixes were each run and each failed a test.
 
 Next: a `cockpit-svc` provider behind the same `InfraProvider` seam, which needs a read-only
 plan verb in `cockpit-svc` first.
+
+**Release order (Nathan, 2026-11-29).** Nothing is released yet: no remote, no tag, and the
+packages are private. The licence is Apache-2.0, for its patent grant. The Codex adapter
+(item 1 below) comes before any release. Publishing locks revision 1 for good, and a second
+harness is the cheapest test of whether the contract is shaped like Claude Code while it can
+still change. After it: a public repo, npm packages under `@agentic-sdk`, and the tag.
 
 1. Ship `core/fold/codex.ts` + `node/codex/{adapter,owner}.ts` (`ordinal === 0`, dual-stream
    `call_id` dedupe, observational `lsof`/IPC probe).
