@@ -662,6 +662,27 @@ const SCENARIOS = [
   },
   {
     ...READ_ONLY,
+    name: 'fault-repeated-name',
+    about:
+      'One member name twice in one object means one thing to one parser and another to the next, so the line is not a request, at any depth and however the name is spelled.',
+    steps: [
+      {
+        sendText:
+          '{"id": 1, "method": "hello", "params": {"schema": "agentic/1", "\\u0073chema": "agentic/9"}}\n',
+      },
+      recv(),
+      { exit: 65 },
+    ],
+  },
+  {
+    ...READ_ONLY,
+    name: 'fault-lone-surrogate-id',
+    about:
+      'A string id with a surrogate standing alone could only be echoed as another string, since every line a server writes is well-formed Unicode. It is not a usable id.',
+    steps: [{ sendText: '{"id": "\\ud800", "method": "hello"}\n' }, recv(), { exit: 65 }],
+  },
+  {
+    ...READ_ONLY,
     name: 'fault-truncated',
     about:
       'Input that ends in the middle of a line was cut off. The half line is never run as a request.',

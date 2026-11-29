@@ -12,8 +12,9 @@
 export type SchemaVersion = 'agentic/1';
 
 /**
- * A request id, chosen by the client and echoed back with its JSON type. A server writes an integer
- * id in digits only.
+ * A request id, chosen by the client and echoed back with its JSON type. A string id is well-formed
+ * Unicode. A server writes an integer id as an optional minus sign and digits, never with a
+ * fraction or an exponent, so -0 is written 0.
  */
 export type WireId = string | number;
 
@@ -398,7 +399,8 @@ export type ActionId =
   | 'infraDrift';
 
 /**
- * Why the authority would not, or will not, run something. Nothing was claimed and nothing changed.
+ * Why the authority would not, or will not, run something. Nothing was claimed, and no
+ * infrastructure and no working spec changed.
  */
 export type RefusalCode =
   | 'no_binding'
@@ -489,10 +491,13 @@ export type OpInfraApply = {
 };
 
 /**
- * Converge a stack to the spec of an earlier revision. Sent without a confirmToken it plans that
- * spec and is refused needs_confirmation with the plan and a token, leaving the working spec as it
- * was. Sent again with the token it makes that spec the working spec and applies the plan that was
- * shown; if the plan has changed since, the new one is shown with a new token and nothing runs.
+ * Converge a stack to the spec of an earlier revision. A working spec with edits no revision holds
+ * is refused spec_dirty before anything is planned. Otherwise it plans that spec apart from the
+ * working spec. A plan that changes nothing is done at once, with no receipt, and leaves the
+ * working spec as it was. Sent without a confirmToken it is refused needs_confirmation with the
+ * plan and a token, leaving the working spec as it was. Sent again with the token it makes that
+ * spec the working spec and applies the plan that was shown; if the plan has changed since, the new
+ * one is shown with a new token and nothing runs.
  */
 export type OpInfraRevert = {
   readonly op: 'infra_revert';
@@ -646,8 +651,9 @@ export type EffectInvoke = {
   readonly kind: 'invoke';
   readonly ref: ActionRef;
   /**
-   * The same request as an ae command line, for a surface that can only spawn. Absent when there is
-   * none.
+   * The same request as an ae command line, for a surface that can only spawn: element 0 is the
+   * program name, "ae", and the rest are its arguments. To confirm, run the same argv with
+   * --confirm and the token added at the end. Absent when there is none.
    */
   readonly cliArgv?: readonly string[];
 };
@@ -796,8 +802,9 @@ export type ExecuteDone = {
 };
 
 /**
- * The authority would not run the op. Nothing was claimed and nothing changed, so there is never a
- * receipt.
+ * The authority would not run the op. Nothing was claimed, and no infrastructure and no working
+ * spec changed, so there is never a receipt. On the way the ledger may have recorded an in_doubt
+ * head as unknown (HeadStatus), which changes neither.
  */
 export type ExecuteRefused = {
   readonly outcome: 'refused';
@@ -856,8 +863,9 @@ export type InfraStackRecord = {
 /**
  * The state of a stack's latest ledger sequence. in_progress: its writer is still at work.
  * in_doubt: its writer is gone and left no outcome, so live state is the only truth; the next
- * mutating request that reaches the stack records it as unknown, whatever becomes of that request.
- * unknown: it ended with no outcome recorded, and what it changed is not known.
+ * mutating request that reaches the stack records it as unknown, whatever becomes of that request,
+ * a refusal included: the record claims nothing and changes no infrastructure. unknown: it ended
+ * with no outcome recorded, and what it changed is not known.
  */
 export type HeadStatus = 'none' | 'applied' | 'failed' | 'unknown' | 'in_progress' | 'in_doubt';
 
@@ -1002,8 +1010,9 @@ export type Hello = {
   /** The server's process id. null when it is not a process the client could look up or signal. */
   readonly pid: number | null;
   /**
-   * Opaque: compare it, never parse it. With pid, it names the process across pid reuse. null when
-   * the server cannot tell.
+   * Opaque: compare it, never parse it, and only with the pidStart of another hello. With pid, it
+   * tells this process from a later one given the same pid. It is no licence to signal pid. null
+   * when the server cannot tell.
    */
   readonly pidStart: string | null;
   readonly methods: readonly (

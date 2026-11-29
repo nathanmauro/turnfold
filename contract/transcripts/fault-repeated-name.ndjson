@@ -1,0 +1,4 @@
+{"transcript":"agentic/1","args":["--root","@ROOT@/claude"],"env":{"AGENTIC_STATE_DIR":"@ROOT@/state"},"name":"fault-repeated-name","about":"One member name twice in one object means one thing to one parser and another to the next, so the line is not a request, at any depth and however the name is spelled."}
+{"sendText":"{\"id\": 1, \"method\": \"hello\", \"params\": {\"schema\": \"agentic/1\", \"\\u0073chema\": \"agentic/9\"}}\n"}
+{"recv":{"schema":"agentic/1","id":null,"ok":false,"error":{"code":"invalid_request","phase":"rejected","message":"the member name \"schema\" occurs twice in one object"}}}
+{"exit":65}

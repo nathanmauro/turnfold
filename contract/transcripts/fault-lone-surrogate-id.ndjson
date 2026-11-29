@@ -1,0 +1,4 @@
+{"transcript":"agentic/1","args":["--root","@ROOT@/claude"],"env":{"AGENTIC_STATE_DIR":"@ROOT@/state"},"name":"fault-lone-surrogate-id","about":"A string id with a surrogate standing alone could only be echoed as another string, since every line a server writes is well-formed Unicode. It is not a usable id."}
+{"sendText":"{\"id\": \"\\ud800\", \"method\": \"hello\"}\n"}
+{"recv":{"schema":"agentic/1","id":null,"ok":false,"error":{"code":"invalid_request","phase":"rejected","message":"a string id must be well-formed Unicode"}}}
+{"exit":65}
