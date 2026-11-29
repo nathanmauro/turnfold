@@ -109,8 +109,9 @@ your file added.
    will not break when the contract grows. It also seals each ref over the grease inside it,
    so a client that decodes a ref into the fields it knows and encodes it again is told
    `bad_params` on the spot. No name and no value in the contract starts with `x-grease-`, and
-   a greased server accepts grease inside a ref and nowhere else. The rule also lets a greased
-   server add to a list of actions one that cannot be taken; `ae` does not do that yet.
+   a greased server accepts grease inside a ref and nowhere else. It also adds to every list of actions one that
+   cannot be taken, whose id and effect kind start with `x-grease-`: pick an action by its
+   id, never by its place in the list, and give a switch on effect kind a default.
 
 ## The transcript format
 
@@ -148,8 +149,9 @@ values behind an `ignore` or a `use` are real ones: a pid, a plan hash, a confir
 `capture` maps a name to a JSON Pointer into the response just read, and what it keeps is a
 copy of the value as it arrived: a captured ref goes back whole, whatever was ignored in it.
 
-Replaying against a greased server, compare as a client reads: run the tolerant reader over
-both lines, reading a copy of each ref, and take the `seal` off the refs before comparing. A
+Replaying against a greased server, first drop from every list the actions whose id and
+effect kind start with `x-grease-` (pointers count places in the list as recorded). Then
+compare as a client reads: run the tolerant reader over both lines, reading a copy of each ref, and take the `seal` off the refs before comparing. A
 greased server seals over its grease, so its seals are not the recorded ones. What is sent
 back is still the ref as it arrived, seal and grease and all.
 

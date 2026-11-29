@@ -39,6 +39,32 @@ export const FIXTURE_DIR = join(TRANSCRIPT_DIR, 'fixture');
 
 const ROOT_MARK = '@ROOT@';
 const LINE_TIMEOUT_MS = 60_000;
+const GREASE_PREFIX = 'x-grease-';
+
+// ---------------------------------------------------------------------------------------
+// What a greased server adds to a list of actions: one that cannot be taken, whose id and
+// effect kind are grease. A recorded conversation points into lists by position, so those
+// go first; everything else stays as it came, the grease inside a ref included.
+
+function isGreaseAction(value) {
+  const isGrease = (text) => typeof text === 'string' && text.startsWith(GREASE_PREFIX);
+
+  return isGrease(value?.id) && isGrease(value?.effect?.kind);
+}
+
+function dropGreaseActions(value) {
+  if (Array.isArray(value)) {
+    return value.filter((entry) => !isGreaseAction(entry)).map(dropGreaseActions);
+  }
+
+  if (value === null || typeof value !== 'object') {
+    return value;
+  }
+
+  return Object.fromEntries(
+    Object.entries(value).map(([key, entry]) => [key, dropGreaseActions(entry)])
+  );
+}
 
 // ---------------------------------------------------------------------------------------
 // JSON Pointer, as much of it as a transcript uses.
@@ -238,7 +264,8 @@ function missingRequirement(header) {
  * - `record: true` returns the steps with every `recv` and `exit` filled in from what the
  *   server did, instead of comparing.
  * - `grease: N` starts the server with `--grease=N`. What it says is then compared the way a
- *   client reads it (`read`), since the lines themselves are no longer the recorded ones.
+ *   client reads it (`read`), since the lines themselves are no longer the recorded ones,
+ *   and with the actions it added to each list dropped first.
  * - `read(response, method)` turns a response into what the comparison looks at. Default:
  *   the response itself, so a replay without grease is exact.
  * - `check(response, method)` is told every line the server wrote.
@@ -319,10 +346,12 @@ export async function runTranscript(transcript, opts = {}) {
           throw fail(index, 'the server closed its output; a response was expected');
         }
 
-        const response = JSON.parse(line);
-        const method = methods.get(JSON.stringify(response.id));
+        const said = JSON.parse(line);
+        const method = methods.get(JSON.stringify(said.id));
 
-        opts.check?.(response, method);
+        opts.check?.(said, method);
+
+        const response = opts.grease === undefined ? said : dropGreaseActions(said);
 
         for (const [name, pointer] of Object.entries(step.capture ?? {})) {
           variables.set(name, pointerGet(response, pointer));

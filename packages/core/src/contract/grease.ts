@@ -1,5 +1,11 @@
 import { chooseMember } from './read.js';
-import { type ContractSchema, type SchemaNode, jsonTypeOf, resolveNode } from './validate.js';
+import {
+  type ContractSchema,
+  type SchemaNode,
+  defName,
+  jsonTypeOf,
+  resolveNode,
+} from './validate.js';
 
 /**
  * Grease: a server that already behaves like next year's server. Every object the schema
@@ -8,9 +14,12 @@ import { type ContractSchema, type SchemaNode, jsonTypeOf, resolveNode } from '.
  * difference; one that closes its objects, or matches a line by its first bytes, fails on
  * the first response instead of on the day the contract grows.
  *
- * Only properties are added. An open enum is never given an invented value and a union
- * never an invented member: those would be lies about what happened. The golden vectors
- * cover those two.
+ * One more thing is added, where it is not a lie: a list of actions gains an action that
+ * cannot be taken, whose id and effect kind are grease. An action is an offer, so one more
+ * that nobody can accept says nothing false, and it is what a client that reads a list by
+ * position, or switches on an effect kind without a default, will trip on. Everywhere else
+ * an invented enum value or union member would be a lie about what happened, and the golden
+ * vectors cover those.
  *
  * A value that is sent back (`x-agentic-verbatim`, a ref) is greased like any other, and
  * then handed to `reseal`: the server seals it again over the grease, so a client that
@@ -24,6 +33,9 @@ export interface GreaseOptions {
 
 /** Every name grease adds starts with this. The contract never defines such a name. */
 export const GREASE_PREFIX = 'x-grease-';
+
+/** The definition whose lists gain a greased member. */
+const ACTION_DEF = 'ActionDescriptor';
 
 type Nodes = Readonly<Record<string, SchemaNode>>;
 
@@ -93,7 +105,18 @@ class Greaser {
     if (Array.isArray(value)) {
       const items = node['items'] as SchemaNode | undefined;
 
-      return items ? value.map((item) => this.walk(items, item)) : value;
+      if (!items) {
+        return value;
+      }
+
+      const greased = value.map((item) => this.walk(items, item));
+      const extra = defName(items['$ref']) === ACTION_DEF ? this.action(items, value) : null;
+
+      if (extra !== null) {
+        greased.splice(this.below(greased.length + 1), 0, extra);
+      }
+
+      return greased;
     }
 
     if (!isObject(value)) {
@@ -103,6 +126,36 @@ class Greaser {
     const greased = this.object(node, value);
 
     return node['x-agentic-verbatim'] === true && this.reseal ? this.reseal(greased) : greased;
+  }
+
+  /**
+   * An action to add to `actions`: about the same subject as the first of them, never
+   * available, with an id and an effect kind no contract will ever define. An empty list is
+   * left empty, since there is no subject to borrow.
+   */
+  private action(items: SchemaNode, actions: readonly unknown[]): unknown {
+    const first = actions.find(isObject);
+
+    if (first === undefined) {
+      return null;
+    }
+
+    const invented = {
+      id: this.name(),
+      label: 'grease',
+      subject: first['subject'],
+      availability: { ok: false, reason: 'unsupported' },
+      effect: { kind: this.name() },
+      safety: {
+        readOnly: true,
+        destructive: false,
+        idempotent: true,
+        requiresConfirmation: false,
+        sideEffect: 'none',
+      },
+    };
+
+    return this.walk(items, invented);
   }
 
   private object(node: SchemaNode, value: Record<string, unknown>): Record<string, unknown> {
@@ -142,14 +195,47 @@ export function createGrease(
   return (def, value) => greaser.walk({ $ref: `#/$defs/${def}` }, value);
 }
 
-function isGreaseName(key: string): boolean {
-  return key.startsWith(GREASE_PREFIX);
+function isGreaseName(key: unknown): boolean {
+  return typeof key === 'string' && key.startsWith(GREASE_PREFIX);
 }
 
-/** Removes every greased property, wherever it is. For telling what a server really said. */
+/** An action a greased server added: its id and its effect kind are both grease. */
+export function isGreaseAction(value: unknown): boolean {
+  if (!isObject(value) || !isGreaseName(value['id'])) {
+    return false;
+  }
+
+  const effect = value['effect'];
+
+  return isObject(effect) && isGreaseName(effect['kind']);
+}
+
+/**
+ * `value` without the actions a greased server added, and with everything else as it came.
+ * A list is then in the positions the server meant, which is what a pointer into a recorded
+ * conversation needs. Greased properties stay: a ref goes back with its grease.
+ */
+export function dropGreaseActions(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.filter((entry) => !isGreaseAction(entry)).map(dropGreaseActions);
+  }
+
+  if (!isObject(value)) {
+    return value;
+  }
+
+  return Object.fromEntries(
+    Object.entries(value).map(([key, entry]) => [key, dropGreaseActions(entry)])
+  );
+}
+
+/**
+ * Removes every greased property and every greased action, wherever it is. For telling what
+ * a server really said.
+ */
 export function stripGrease(value: unknown): unknown {
   if (Array.isArray(value)) {
-    return value.map(stripGrease);
+    return value.filter((entry) => !isGreaseAction(entry)).map(stripGrease);
   }
 
   if (!isObject(value)) {

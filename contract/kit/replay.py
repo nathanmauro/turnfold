@@ -517,6 +517,34 @@ def materialize(fixture):
     return root
 
 
+GREASE_PREFIX = "x-grease-"
+
+
+def is_grease_action(value):
+    """An action a greased server added: its id and its effect kind are both grease."""
+    if not isinstance(value, dict) or not isinstance(value.get("effect"), dict):
+        return False
+
+    marks = (value.get("id"), value["effect"].get("kind"))
+
+    return all(isinstance(mark, str) and mark.startswith(GREASE_PREFIX) for mark in marks)
+
+
+def drop_grease_actions(value):
+    """Takes out the actions a greased server added to a list, and nothing else.
+
+    A transcript points into lists by position. What is left is as it arrived, the grease
+    inside a ref included: that goes back.
+    """
+    if isinstance(value, list):
+        return [drop_grease_actions(entry) for entry in value if not is_grease_action(entry)]
+
+    if isinstance(value, dict):
+        return {key: drop_grease_actions(entry) for key, entry in value.items()}
+
+    return value
+
+
 def drop_seals(value):
     """Takes the seal off every ref in a copy that is only compared.
 
@@ -645,6 +673,9 @@ class Replay:
         method = self.methods.get(json.dumps(response.get("id")))
 
         self.hold_to_schema(response, method)
+
+        if self.options.grease is not None:
+            response = drop_grease_actions(response)
 
         for name, path in step.get("capture", {}).items():
             # A copy: the comparison below takes ignored values out of the response, and what

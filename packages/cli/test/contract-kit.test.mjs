@@ -11,6 +11,8 @@ import {
   GREASE_PREFIX,
   checkContract,
   contractGrease,
+  dropGreaseActions,
+  isGreaseAction,
   formatIssues,
   readContract,
   stripGrease,
@@ -296,10 +298,26 @@ test('reading a response this build fully knows changes nothing: no server write
   assert.deepEqual([...cuts], []);
 });
 
-test('grease adds what the schema lacks, and a reader never sees it', () => {
+/** Every action in a value, wherever it is. */
+function actionsIn(value) {
+  if (Array.isArray(value)) {
+    return value.flatMap(actionsIn);
+  }
+
+  if (value === null || typeof value !== 'object') {
+    return [];
+  }
+
+  const own = Array.isArray(value.actions) ? value.actions : [];
+
+  return [...own, ...Object.values(value).flatMap(actionsIn)];
+}
+
+test('grease adds what the schema lacks, and a reader sees one more action it cannot take', () => {
   const grease = contractGrease(20261128);
   let greased = 0;
   let refs = 0;
+  let invented = 0;
 
   for (const { response, method } of recordedExchanges()) {
     const def = response.ok ? CONTRACT_METHODS[method].result : 'Response';
@@ -311,9 +329,23 @@ test('grease adds what the schema lacks, and a reader never sees it', () => {
     assert.notDeepEqual(checkContract(def, oily, { strict: true }), []);
     assert.deepEqual(stripGrease(oily), plain);
     assert.deepEqual(
-      readContract(def, oily, { forDisplay: true }),
+      readContract(def, dropGreaseActions(oily), { forDisplay: true }),
       readContract(def, plain, { forDisplay: true })
     );
+
+    // Every list of actions that had one gains one, and a reader is left with an action
+    // that is not available and whose effect it knows only by a kind nobody defines.
+    const added = actionsIn(readContract(def, oily)).filter(isGreaseAction);
+    const lists = [plain, ...Object.values(plain)].filter((at) => at?.actions?.length > 0);
+
+    assert.equal(added.length, lists.length);
+
+    for (const action of added) {
+      assert.equal(action.availability.ok, false);
+      assert.deepEqual(Object.keys(action.effect), ['kind']);
+    }
+
+    invented += added.length;
 
     // A ref is the one thing a reader leaves as it came, grease and all: it goes back.
     const kept = refsIn(readContract(def, oily));
@@ -327,6 +359,7 @@ test('grease adds what the schema lacks, and a reader never sees it', () => {
 
   assert.ok(greased >= 40);
   assert.ok(refs >= 20, 'the transcripts carry refs the server issued');
+  assert.ok(invented >= 10, 'the transcripts carry lists of actions');
 });
 
 test('grease leaves maps and free-form objects alone, and is a function of its seed', () => {

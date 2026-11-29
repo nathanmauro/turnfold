@@ -423,12 +423,13 @@ init`, which binds a stack to a spec directory, is not a method at all. Response
   `bad_params`: the one mistake a tolerant reader makes easy is the one grease now catches.
   When a ref comes back the seal is checked first, as it arrived; then the server takes its
   own grease off `params.ref` before the strict check and relaxes nothing else. No name and
-  no value in the contract starts with `x-grease-`, and the linter keeps it so. The rule
-  reserves one more thing a greased server may do, add to a list of actions one that cannot
-  be taken, with a grease id and effect kind. `ae` does not do it yet: both replayers
-  compare lists position by position and would have to learn to drop such a member first.
-  An invented value anywhere else would be a lie about what happened, and the golden
-  vectors cover unknown enum values and union members. `N` seeds what is added; without it
+  no value in the contract starts with `x-grease-`, and the linter keeps it so. A list of actions also gains one that cannot be taken, with a grease id and effect
+  kind: an action is an offer, so one more that nobody can accept says nothing false, and
+  it trips a client that reads a list by position or switches on effect kind without a
+  default. Both replayers drop those members before anything else, because a recorded
+  conversation points into lists by position. An invented value anywhere else would be a
+  lie about what happened, and the golden vectors cover unknown enum values and union
+  members. `N` seeds what is added; without it
   the seed is random and printed to stderr.
 - **Every string on the wire is well-formed Unicode.** A transcript can hold half a
   surrogate pair (a tool cut its output by code unit). Written out as it is, Rust's
@@ -2109,12 +2110,12 @@ revision 1 without a server to issue it.
 null` rule and to no other. "Transport only" is gone, and an op the server was not
     started to carry is `not_permitted`. A `--json` document is "the definition
     `x-agentic.documents` names". A `hello` that names a schema must be the first request.
-13. **Grease was false for maps and did not test what it claimed. Accepted in part.** Maps
+13. **Grease was false for maps and did not test what it claimed. Accepted.** Maps
     are exempt, `x-grease-` is reserved for values as well as names, and a greased server
-    seals its refs over the grease, so a client that strips a ref now fails. The rule also
-    permits a greased action in a list of actions. The server does not add one yet, because
-    both replayers compare lists position by position and must learn to drop such a member
-    first. Unknown enum values and union members stay with the golden vectors.
+    seals its refs over the grease, so a client that strips a ref now fails. A greased
+    server also adds to every list of actions one that cannot be taken, and both replayers
+    drop it before reading a list by position. Unknown enum values and union members
+    elsewhere stay with the golden vectors, where inventing one is not a lie.
 14. **Free strings that will want known values can never get them. Rejected.** `provider`
     and `surface` stay free strings. They are names an embedder chooses, so a known list
     would be one implementation's names written into the contract, and no reader should
@@ -2160,7 +2161,7 @@ Not done, and known:
 
 - A third outside read of the re-cut contract. Revision 1 is not published, so it stays a
   candidate until that read comes back clean; revision 2 is frozen after it.
-- Greased actions (finding 13).
+
 - A server killed between restoring an earlier spec and planning it leaves that spec in the
   working tree; drift reports it as pending.
 
