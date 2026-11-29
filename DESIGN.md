@@ -2627,3 +2627,44 @@ Not done, and known:
   sessions in their own right, not loaded with the top one.
 - `patch_apply_end`, `item_started`, `local_shell_call` and the `shell` function were seen in no
   rollout read and are not folded; they would show in `ae doctor` as unknown.
+
+**The revision 1 call (Nathan, 2026-11-29).** Of the gaps above, what has to be settled before
+publishing is what a field means. A description is frozen with the rest, and one that was not
+on a node stays off it, so a meaning left unsaid can later only be narrowed by a rule. A new
+`TitleSource` value (an open enum) and dropping `LineageFork`'s experimental mark are additions
+a later revision may make. So revision 1 gets the descriptions and the `harness` param, and the
+rest waits for revision 1.1: fork lineage for Codex, a name origin for Codex titles, a
+subagent's `inheritedThroughItemId`, file changes and an item read, `CommandView` argv, and the
+thread group.
+
+The audit went over every one of the 101 nodes that had no description, against both folds.
+73 now say what they mean: token counts (`inputTokens` holds neither cache reads nor cache
+writes, and `reasoningTokens` is part of `outputTokens`), activity and turns, output units
+(UTF-16 code units, as the harness recorded them) and previews, durations, exit codes, infra
+counts and sequences, and doctor's verdict, which is a sum and says so. `SessionsParams` takes
+`harness`, and `sessions` and `doctor --recent` rank by last activity whatever the number of
+harnesses (`doctor` with one harness used to take files by mtime). Digest sha256:4231a654.
+
+Three bugs it found are fixed, each with a test and a mutant: a Codex command whose status the
+fold does not know settled as `ok` (now `unresolved`, or `failed` on a failing exit code); a
+detail preview of output that held escapes was never `complete`, because the cleaned preview
+was held against units counted before cleaning; and a plan's summary counted Terraform outputs,
+which Terraform's own summary does not (`InfraChange.output` marks them).
+
+Said in the descriptions, not changed:
+
+- Codex never settles a command as `interrupted`: a command of an aborted turn is `unresolved`.
+- Claude records an exit code only for a failed command, so `exitCode` is null on an ok Claude
+  command and 0 on an ok Codex one.
+- `durationMs` is Codex's own measure where its client records one, and otherwise the gap
+  between the call and the result rows, which counts a wait for approval.
+- A Terraform `forget` is shown and counted as a delete, and listed as irreversible.
+
+Known, not fixed:
+
+- A Claude row over 256 KiB is read by a cheaper path: its units are lengths of the escaped
+  JSON, and it has no `hasAnsi`, no denial and no exit code.
+- `persistedOutputSize`, the size Claude gives for output it moved to a side file, may count
+  bytes where everything else counts UTF-16 code units.
+- A hook's exit code, which the hook passes as a field, has `exitEvidence: parsed`.
+- `stdoutPreview` and `stderrPreview` never come from `explain`, which reads the merged stream.
