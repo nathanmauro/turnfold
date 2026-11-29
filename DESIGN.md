@@ -354,7 +354,8 @@ One JSON object per line in each direction, UTF-8, split on `0x0A`:
 - **Requests are checked against the published schema, strictly.** The server has no second
   table of what a request may say. A missing or mistyped param, or anything the schema does
   not name at any depth of the request (a property on the ref, on its op, on its target), is
-  `bad_params` with a JSON Pointer to it, and never reaches the authority.
+  `bad_params` with a JSON Pointer into the request line (`/params/ref/target/region`), and
+  never reaches the authority.
 - **A request names no paths.** A session is named by id or id prefix (`[A-Za-z0-9._-]`, no
   separators), `doctor` takes `recent: N` and not a file, and `ae infra init`, which binds a
   stack to a spec directory, is not a method at all. Responses can still show one (a plan's
@@ -365,6 +366,17 @@ One JSON object per line in each direction, UTF-8, split on `0x0A`:
   `not_permitted`. No message changes the set, there is no wildcard, and `hello` reports it. An
   op this build does not know is `bad_params` and never reaches the authority. `--allow` only
   opens the door: every gate of §3.6.1 still runs behind it.
+- **`--grease[=N]` makes the server behave like next year's.** Every object the schema
+  describes in a response gains one property named `x-grease-<hex>`, at a position that
+  changes from line to line and with a value of any JSON type, nested ones included. A
+  client that reads tolerantly cannot tell; one that closes its objects, or matches a line by
+  its first bytes, fails on the first response. Only properties are added: an invented enum
+  value or union member would be a lie about what happened, and the golden vectors cover
+  those. Maps and free-form objects are left alone (a key there is data). No name in the
+  contract starts with `x-grease-`, and the linter keeps it so. Because a ref round-trips
+  verbatim, a greased server takes its own grease off `params.ref` before the strict check
+  and relaxes nothing else. `N` seeds what is added; without it the seed is random and
+  printed to stderr.
 - **Limits** (reported by `hello`): request lines up to 1 MiB, 64 requests accepted and not yet
   answered, response lines up to 8 MiB. A larger read result is `result_too_large`, naming
   `limit` as the way out. An `execute` result must always arrive, so one that is too large is
@@ -441,6 +453,34 @@ reports are one thing.
 - **A ref round-trips verbatim.** A client sends back exactly the `ActionRef` an action
   carried, adding only `confirmToken`. It never rebuilds one from parts it understood, so a
   server can add to a ref without breaking any client.
+- **The tolerant reader is a function, not advice.** `readContract(def, value)`
+  (`contract/read.ts`) is what "responses are open" means: it drops properties the schema
+  does not name, reads an unknown value of an open enum as its `x-agentic-unknown`, and cuts
+  a union member with an unknown discriminator down to its discriminator. What comes out is
+  a value this build fully knows, safe to switch on exhaustively.
+
+**The kit (`contract/`, slice 3c).** What somebody writing a client in another language is
+handed, and nothing in it depends on the TypeScript (`contract/README.md` is its front door):
+
+- **Golden vectors.** `vectors/validate.json`: values, and whether a tolerant client and a
+  strict server accept them, with the JSON Pointer of the issue. The cases a second
+  implementation gets wrong are there on purpose: a boolean is not an integer, `1.0` and
+  `1e2` are, length counts code points, `$` is the end of the string and not the place before
+  a final newline, a pointer escapes `/` and `~`. `vectors/read.json`: values from a newer
+  server, and what a client of this schema reads from them.
+- **Transcripts.** `transcripts/*.ndjson`: nine conversations recorded from the real binary
+  by `scripts/transcripts.mjs record`, never written by hand. Reads, errors that keep the
+  connection, each fault that ends it (exit 65, `id: null` last), a read-only server, and
+  the infra lifecycle on real Terraform: plan, apply refused without the token, apply,
+  the same ref refused as stale, drift, an edit to the spec, apply, revert. A step is a
+  line sent, a line expected (with the JSON Pointers that differ between runs listed, and
+  the ones a later request needs captured), a file written, end of input, or the exit code.
+- **A second-language client.** `kit/replay.py`, Python standard library only, about 700
+  lines with its own validator and reader. It reads the schema file, the vectors and the
+  transcripts and nothing else, drives the real binary through every transcript, and checks
+  that `hello.contract` names the file it was given. It found nothing wrong with the
+  contract; it is run by the test suite, plain and against a greased server, so it stays
+  true.
 
 ### 3.4 Exact TypeScript Interfaces
 
@@ -1443,16 +1483,21 @@ migrations.
 ├── pnpm-workspace.yaml
 ├── tsconfig.base.json / tsconfig.json
 ├── DESIGN.md                 # This specification
-├── contract/
-│   └── agentic-1.schema.json # the published contract for agentic/1; the source (§3.3.2)
+├── contract/                 # the kit: everything a client in any language needs (§3.3.2)
+│   ├── agentic-1.schema.json # the published contract for agentic/1; the source
+│   ├── vectors/              # validate.json, read.json: golden cases
+│   ├── transcripts/          # *.ndjson recorded from the real binary, and their fixture
+│   └── kit/replay.py         # a client in Python, standard library only
 ├── scripts/
-│   └── gen-contract.mjs      # embeds the schema file into the build; --check fails if stale
+│   ├── gen-contract.mjs      # embeds the schema file into the build; --check fails if stale
+│   └── transcripts.mjs       # record | check: the scenarios, the recorder and the replayer
 └── packages/
     ├── core/                 # @agentic-sdk/core (+ /fold, /contract) — pure language-only ES2023
     │   └── src/{model,uri,sanitize,shell,view,actions}.ts
     │       src/wire.ts                              # the serve envelope (§3.3.1)
     │       src/fold/{events,envelope,claude}.ts
     │       src/contract/{validate,lint,index}.ts    # the profile's validator and linter
+    │       src/contract/{read,grease}.ts            # the tolerant reader; grease for responses
     │       src/contract/schema.gen.ts               # generated: the schema file and its digest
     │       src/contract/types.gen.ts                # generated: the contract as TypeScript types
     │       src/contract/conformance.ts              # compile-time: hand types == generated types
@@ -1465,7 +1510,7 @@ migrations.
         └── src/cli.ts        # sessions | commands | copy-cmd | copy-out | explain | doctor
             src/queries.ts    # the read verbs' bodies, shared by --json and the wire
             src/infra.ts      # infra init | plan | apply | revert | drift | log
-            src/serve.ts      # serve --stdio (§3.3.1)
+            src/serve.ts      # serve --stdio [--allow] [--grease] (§3.3.1)
             src/schema.ts     # schema | schema --digest | schema --revision
             src/signals.ts    # first stop signal cancels, a repeat interrupts
 ```
@@ -1558,6 +1603,16 @@ lines` on every file.
    compile time, `conformance.ts` holds every hand-written wire type to the type generated
    from the schema (slice 3b).
 
+9. **Kit Gates (slice 3c):** the validator and the reader agree with every golden vector;
+   every recorded response is in the schema strictly, and reads back unchanged; each
+   transcript replays exactly against the real binary, and under `--grease` a tolerant read
+   of every line equals the recording while each line is greased, tolerantly valid and
+   strictly the contract once the grease is stripped; a greased ref is accepted back and
+   grease beside it is not; `contract/kit/replay.py` passes plain and greased, imports only
+   the standard library, and fails on a doctored vector, transcript or schema file. Fourteen
+   mutants of the grease, reader and server code were each run and each failed a test. A
+   machine without `python3` fails the gate unless `AGENTIC_KIT_NO_PYTHON=1` says to skip it.
+
 ### 7.4 Next Sequence Post-Prototype
 
 **Slice 1 (2026-11-28, branch `slice-1`): the execution authority.** `execute(ActionRef)` with
@@ -1582,10 +1637,16 @@ and the ledger behind a view. Slice 3b turns the file back into TypeScript
 (`types.gen.ts`, emitted by the same script) and compares those types with the hand-written
 ones at compile time (`conformance.ts` in core and in the CLI): a property, a union member or
 an optional marker that only one of the two knows about is a build error, including ones no
-test exercises. The contract is at revision 0, a draft. Still to come in this slice: golden
-vectors, recorded transcripts and a second-language replay client that proves the file is
-enough to write one (3c); and a coverage gate, a compatibility gate against the frozen file,
-and the freeze to revision 1 (3d).
+test exercises. Slice 3c is the kit of §3.3.2: golden vectors, transcripts recorded from the
+real binary (the infra lifecycle on real Terraform among them), `ae serve --grease`, the
+tolerant reader as a function, and a Python client written from the schema file alone and run
+by the suite. The contract is at revision 0, a draft. Still to come in this slice: a coverage
+gate, a compatibility gate against the frozen file, and the freeze to revision 1 (3d).
+
+Found on the way (slice 3c): a `bad_params` message pointed at `params/session` for its first
+issue and `/ref/op/op` for its second. Every issue is now a JSON Pointer into the request
+line. Writing the Python validator turned up nothing the schema left unsaid, but three things
+only the vectors pin down: Python's `$`, Python's `True == 1`, and `1.0` arriving as a float.
 
 Found on the way (slice 3a): a server whose parent died while its stderr was a dead pipe
 never exited. Each diagnostic it wrote failed, the failure was reported to the same pipe, and

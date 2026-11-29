@@ -1,0 +1,373 @@
+{
+  "vectors": "agentic/1",
+  "kind": "validate",
+  "about": "Values and whether they conform to a definition. tolerant: what a client must accept in a response. strict: what a server accepts in a request (every object closed, every open enum and union held to what the schema names). at: a JSON Pointer at which an issue must be reported in each mode that rejects the value.",
+  "cases": [
+    { "name": "an id may be a string", "def": "WireId", "value": "a", "tolerant": true, "strict": true },
+    { "name": "an id may be an integer", "def": "WireId", "value": 7, "tolerant": true, "strict": true },
+    { "name": "an id may be negative", "def": "WireId", "value": -7, "tolerant": true, "strict": true },
+    { "name": "1.0 is the integer 1, however the parser hands it over", "def": "WireId", "value": 1.0, "tolerant": true, "strict": true },
+    { "name": "1e2 is the integer 100", "def": "WireId", "value": 1e2, "tolerant": true, "strict": true },
+    { "name": "1.5 is not an integer", "def": "WireId", "value": 1.5, "tolerant": false, "strict": false, "at": "" },
+    { "name": "the largest safe integer is an id", "def": "WireId", "value": 9007199254740991, "tolerant": true, "strict": true },
+    { "name": "one past the largest safe integer is not", "def": "WireId", "value": 9007199254740992, "tolerant": false, "strict": false, "at": "" },
+    { "name": "true is not an integer, in any language", "def": "WireId", "value": true, "tolerant": false, "strict": false, "at": "" },
+    { "name": "null is not an id a request can carry", "def": "WireId", "value": null, "tolerant": false, "strict": false, "at": "" },
+    { "name": "null is the id of the last line", "def": "WireIdOrNull", "value": null, "tolerant": true, "strict": true },
+    { "name": "an empty string is too short to be an id", "def": "WireId", "value": "", "tolerant": false, "strict": false, "at": "" },
+    {
+      "name": "length counts code points: 128 characters outside the BMP are 128, not 256",
+      "def": "WireId",
+      "value": "𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜𝒜",
+      "tolerant": true,
+      "strict": true
+    },
+    {
+      "name": "129 characters are one too many",
+      "def": "WireId",
+      "value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "tolerant": false,
+      "strict": false,
+      "at": ""
+    },
+
+    { "name": "a const takes its one value", "def": "SchemaVersion", "value": "agentic/1", "tolerant": true, "strict": true },
+    { "name": "a const takes nothing else", "def": "SchemaVersion", "value": "agentic/2", "tolerant": false, "strict": false, "at": "" },
+
+    { "name": "a pattern that matches", "def": "StackId", "value": "prod-eu-1", "tolerant": true, "strict": true },
+    { "name": "a pattern is case sensitive", "def": "StackId", "value": "Prod", "tolerant": false, "strict": false, "at": "" },
+    { "name": "a pattern covers the whole string: $ is the end, not the place before a final newline", "def": "StackId", "value": "prod\n", "tolerant": false, "strict": false, "at": "" },
+    { "name": "a pattern covers the whole string: ^ is the start, not the start of any line", "def": "StackId", "value": "!\nprod", "tolerant": false, "strict": false, "at": "" },
+    { "name": "a counted repeat has an upper bound", "def": "StackId", "value": "a123456789a123456789a123456789a123456789a123456789a123456789abcd", "tolerant": false, "strict": false, "at": "" },
+    { "name": "a session is named by id, never by path", "def": "SessionSelector", "value": "../other/session", "tolerant": false, "strict": false, "at": "" },
+    { "name": "a plan hash names its algorithm", "def": "PlanHash", "value": "hmac-sha256:65a84605e3ac967b7351ecc808764c04efbdf05b6792e97646c82bcdfbf66683", "tolerant": true, "strict": true },
+    { "name": "a plan hash is lowercase hex", "def": "PlanHash", "value": "sha256:65A84605E3AC967B7351ECC808764C04", "tolerant": false, "strict": false, "at": "" },
+
+    {
+      "name": "limits are integers within their bounds",
+      "def": "WireLimits",
+      "value": { "maxLineBytes": 1048576, "maxInFlight": 64, "maxResponseBytes": 8388608 },
+      "tolerant": true,
+      "strict": true
+    },
+    {
+      "name": "a required property is required",
+      "def": "WireLimits",
+      "value": { "maxLineBytes": 1048576, "maxInFlight": 64 },
+      "tolerant": false,
+      "strict": false,
+      "at": "/maxResponseBytes"
+    },
+    {
+      "name": "a minimum is a minimum",
+      "def": "WireLimits",
+      "value": { "maxLineBytes": 0, "maxInFlight": 64, "maxResponseBytes": 8388608 },
+      "tolerant": false,
+      "strict": false,
+      "at": "/maxLineBytes"
+    },
+    {
+      "name": "a string holding digits is not an integer",
+      "def": "WireLimits",
+      "value": { "maxLineBytes": "1048576", "maxInFlight": 64, "maxResponseBytes": 8388608 },
+      "tolerant": false,
+      "strict": false,
+      "at": "/maxLineBytes"
+    },
+    {
+      "name": "a boolean is not an integer",
+      "def": "WireLimits",
+      "value": { "maxLineBytes": true, "maxInFlight": 64, "maxResponseBytes": 8388608 },
+      "tolerant": false,
+      "strict": false,
+      "at": "/maxLineBytes"
+    },
+    {
+      "name": "a response object may carry a property this contract does not have",
+      "def": "WireLimits",
+      "value": { "maxLineBytes": 1048576, "maxInFlight": 64, "maxResponseBytes": 8388608, "maxBatch": 16 },
+      "tolerant": true,
+      "strict": false,
+      "at": "/maxBatch"
+    },
+    { "name": "an array is not an object", "def": "WireLimits", "value": [], "tolerant": false, "strict": false, "at": "" },
+    { "name": "null is not an object", "def": "WireLimits", "value": null, "tolerant": false, "strict": false, "at": "" },
+
+    { "name": "params that are closed in the schema are closed for everyone", "def": "HelloParams", "value": { "trace": true }, "tolerant": false, "strict": false, "at": "/trace" },
+    { "name": "every param of sessions is optional", "def": "SessionsParams", "value": {}, "tolerant": true, "strict": true },
+    { "name": "a maximum is a maximum", "def": "SessionsParams", "value": { "limit": 1001 }, "tolerant": false, "strict": false, "at": "/limit" },
+
+    { "name": "a known value of an open enum", "def": "WireErrorCode", "value": "bad_params", "tolerant": true, "strict": true },
+    { "name": "a value an open enum gained after this schema was written", "def": "WireErrorCode", "value": "rate_limited", "tolerant": true, "strict": false, "at": "" },
+    { "name": "an open enum is still a string", "def": "WireErrorCode", "value": 42, "tolerant": false, "strict": false, "at": "" },
+    {
+      "name": "an error says whether the request started",
+      "def": "WireError",
+      "value": { "code": "not_found", "phase": "failed", "message": "Unknown stack: demo" },
+      "tolerant": true,
+      "strict": true
+    },
+    {
+      "name": "a closed enum never gains a value, for a tolerant reader either",
+      "def": "WireError",
+      "value": { "code": "not_found", "phase": "pending", "message": "" },
+      "tolerant": false,
+      "strict": false,
+      "at": "/phase"
+    },
+
+    {
+      "name": "a nullable property may be null",
+      "def": "Hello",
+      "value": {
+        "server": "ae",
+        "version": "0.1.0",
+        "contract": { "id": "urn:agentic-sdk:schema:agentic-1", "revision": 1, "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000" },
+        "pid": 4242,
+        "pidStart": null,
+        "methods": ["hello", "execute"],
+        "allow": [],
+        "limits": { "maxLineBytes": 1048576, "maxInFlight": 64, "maxResponseBytes": 8388608 }
+      },
+      "tolerant": true,
+      "strict": true
+    },
+    {
+      "name": "a nullable property is still required, and a method list may name methods this schema lacks",
+      "def": "Hello",
+      "value": {
+        "server": "ae",
+        "version": "9.0.0",
+        "contract": { "id": "urn:agentic-sdk:schema:agentic-1", "revision": 12, "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000" },
+        "pid": 4242,
+        "methods": ["hello", "subscribe"],
+        "allow": [],
+        "limits": { "maxLineBytes": 1048576, "maxInFlight": 64, "maxResponseBytes": 8388608 }
+      },
+      "tolerant": false,
+      "strict": false,
+      "at": "/pidStart"
+    },
+    {
+      "name": "each item of an array is checked, and the pointer names its index",
+      "def": "Hello",
+      "value": {
+        "server": "ae",
+        "version": "0.1.0",
+        "contract": { "id": "urn:agentic-sdk:schema:agentic-1", "revision": 1, "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000" },
+        "pid": 4242,
+        "pidStart": null,
+        "methods": ["hello", 7],
+        "allow": [],
+        "limits": { "maxLineBytes": 1048576, "maxInFlight": 64, "maxResponseBytes": 8388608 }
+      },
+      "tolerant": false,
+      "strict": false,
+      "at": "/methods/1"
+    },
+
+    {
+      "name": "the entries of a map are data, each checked against the entry schema",
+      "def": "Diagnostics",
+      "value": { "lines": 6, "unknownByType": { "queue-operation": 2 } },
+      "tolerant": true,
+      "strict": true
+    },
+    {
+      "name": "a pointer escapes / and ~ in a key",
+      "def": "Diagnostics",
+      "value": { "a/b~c": "many" },
+      "tolerant": false,
+      "strict": false,
+      "at": "/a~1b~0c"
+    },
+
+    {
+      "name": "a union member is chosen by its discriminator",
+      "def": "ExecuteResult",
+      "value": { "outcome": "refused", "reason": "needs_confirmation", "confirmToken": "5D6X9eRHfeM39qh8s-JZAWBk" },
+      "tolerant": true,
+      "strict": true
+    },
+    {
+      "name": "a refusal reason this schema does not know is still a refusal",
+      "def": "ExecuteResult",
+      "value": { "outcome": "refused", "reason": "quota_exhausted", "retryAfterMs": 5000 },
+      "tolerant": true,
+      "strict": false,
+      "at": "/reason"
+    },
+    {
+      "name": "a failed apply carries its receipt",
+      "def": "ExecuteResult",
+      "value": {
+        "outcome": "failed",
+        "reason": "apply_failed",
+        "detail": "exit status 1",
+        "receipt": { "kind": "infra", "stack": "demo", "seq": 4, "op": "infra_apply", "planHash": "hmac-sha256:65a84605e3ac967b7351ecc808764c04efbdf05b6792e97646c82bcdfbf66683", "status": "failed" }
+      },
+      "tolerant": true,
+      "strict": true
+    },
+    {
+      "name": "a failed apply without a receipt is not one",
+      "def": "ExecuteResult",
+      "value": { "outcome": "failed", "reason": "apply_failed", "detail": "exit status 1" },
+      "tolerant": false,
+      "strict": false,
+      "at": "/receipt"
+    },
+    { "name": "a union value with no discriminator cannot be read at all", "def": "ExecuteResult", "value": { "reason": "cancelled" }, "tolerant": false, "strict": false, "at": "/outcome" },
+    { "name": "a union of objects takes only objects", "def": "ExecuteResult", "value": "done", "tolerant": false, "strict": false, "at": "" },
+    {
+      "name": "a union member this schema does not have: a client lets it pass and cannot act on it",
+      "def": "ExecuteResult",
+      "value": { "outcome": "done", "data": { "kind": "infra_forecast", "monthlyCostUsd": 12.5 } },
+      "tolerant": true,
+      "strict": false,
+      "at": "/data/kind"
+    },
+    {
+      "name": "a discriminator may be a boolean",
+      "def": "ActionAvailability",
+      "value": { "ok": false, "reason": "stale_binding" },
+      "tolerant": true,
+      "strict": true
+    },
+
+    {
+      "name": "a result line",
+      "def": "Response",
+      "value": { "schema": "agentic/1", "id": "plan-1", "ok": true, "result": { "outcome": "done" } },
+      "tolerant": true,
+      "strict": true
+    },
+    {
+      "name": "the last line of a connection the server is ending",
+      "def": "Response",
+      "value": { "schema": "agentic/1", "id": null, "ok": false, "error": { "code": "parse_error", "phase": "rejected", "message": "the line is not UTF-8 JSON" } },
+      "tolerant": true,
+      "strict": true
+    },
+    {
+      "name": "a result never has a null id",
+      "def": "Response",
+      "value": { "schema": "agentic/1", "id": null, "ok": true, "result": {} },
+      "tolerant": false,
+      "strict": false,
+      "at": "/id"
+    },
+    {
+      "name": "a line from a server that speaks something else",
+      "def": "Response",
+      "value": { "schema": "agentic/2", "id": 1, "ok": true, "result": {} },
+      "tolerant": false,
+      "strict": false,
+      "at": "/schema"
+    },
+    {
+      "name": "a JSON-RPC response is not a response",
+      "def": "Response",
+      "value": { "jsonrpc": "2.0", "id": 1, "result": {} },
+      "tolerant": false,
+      "strict": false,
+      "at": "/ok"
+    },
+
+    { "name": "the smallest request", "def": "Request", "value": { "id": 1, "method": "hello" }, "tolerant": true, "strict": true },
+    { "name": "a method that takes params needs them", "def": "Request", "value": { "id": 1, "method": "commands" }, "tolerant": false, "strict": false, "at": "/params" },
+    {
+      "name": "a request envelope is closed",
+      "def": "Request",
+      "value": { "id": 1, "method": "hello", "trace": true },
+      "tolerant": false,
+      "strict": false,
+      "at": "/trace"
+    },
+    { "name": "a method this schema does not have", "def": "Request", "value": { "id": 1, "method": "subscribe" }, "tolerant": true, "strict": false, "at": "/method" },
+    {
+      "name": "an execute request: a ref exactly as an action carried it",
+      "def": "Request",
+      "value": {
+        "id": "apply-1",
+        "method": "execute",
+        "params": {
+          "ref": {
+            "actionId": "infraApply",
+            "subject": { "kind": "stack", "uri": "infra://stack/demo" },
+            "target": { "kind": "stack", "stack": "demo" },
+            "op": { "op": "infra_apply", "planHash": "hmac-sha256:65a84605e3ac967b7351ecc808764c04efbdf05b6792e97646c82bcdfbf66683" },
+            "stateVersion": 3,
+            "argsHash": "",
+            "confirmToken": "5D6X9eRHfeM39qh8s-JZAWBk"
+          }
+        }
+      },
+      "tolerant": true,
+      "strict": true
+    },
+    {
+      "name": "a property the schema lacks, three objects deep in a request",
+      "def": "Request",
+      "value": {
+        "id": 2,
+        "method": "execute",
+        "params": {
+          "ref": {
+            "actionId": "infraPlan",
+            "subject": { "kind": "stack", "uri": "infra://stack/demo" },
+            "target": { "kind": "stack", "stack": "demo", "region": "us-east1" },
+            "op": { "op": "infra_plan" },
+            "stateVersion": 0,
+            "argsHash": ""
+          }
+        }
+      },
+      "tolerant": true,
+      "strict": false,
+      "at": "/params/ref/target/region"
+    },
+    {
+      "name": "an op this schema does not have",
+      "def": "Request",
+      "value": {
+        "id": 3,
+        "method": "execute",
+        "params": {
+          "ref": {
+            "actionId": "infraPlan",
+            "subject": { "kind": "stack", "uri": "infra://stack/demo" },
+            "target": { "kind": "stack", "stack": "demo" },
+            "op": { "op": "infra_teleport" },
+            "stateVersion": 0,
+            "argsHash": ""
+          }
+        }
+      },
+      "tolerant": true,
+      "strict": false,
+      "at": "/params/ref/op/op"
+    },
+    {
+      "name": "a state version is never negative",
+      "def": "Request",
+      "value": {
+        "id": 4,
+        "method": "execute",
+        "params": {
+          "ref": {
+            "actionId": "infraPlan",
+            "subject": { "kind": "stack", "uri": "infra://stack/demo" },
+            "target": { "kind": "stack", "stack": "demo" },
+            "op": { "op": "infra_plan" },
+            "stateVersion": -1,
+            "argsHash": ""
+          }
+        }
+      },
+      "tolerant": false,
+      "strict": false,
+      "at": "/params/ref/stateVersion"
+    }
+  ]
+}

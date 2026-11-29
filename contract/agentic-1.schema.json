@@ -26,7 +26,8 @@
       "error.phase and result.outcome are the classifications. error.code and reason explain them and may gain values.",
       "A receipt is present exactly when something was claimed.",
       "An ActionRef round-trips verbatim: send back the object an action carried, adding only confirmToken.",
-      "A document printed by ae <verb> --json is the result of the matching method with \"schema\": \"agentic/1\" added (x-agentic.documents)."
+      "A document printed by ae <verb> --json is the result of the matching method with \"schema\": \"agentic/1\" added (x-agentic.documents).",
+      "No name in this contract starts with x-grease-, and none ever will. A server run with grease adds properties with such names to every response object, so a client that is not tolerant fails at once; it accepts back the ones inside a ref and nothing else."
     ],
     "methods": {
       "hello": {

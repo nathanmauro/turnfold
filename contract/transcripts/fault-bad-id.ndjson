@@ -1,0 +1,4 @@
+{"transcript":"agentic/1","args":["--root","@ROOT@/claude"],"env":{"AGENTIC_STATE_DIR":"@ROOT@/state"},"name":"fault-bad-id","about":"An id the server cannot echo leaves it nothing to answer under."}
+{"sendText":"{\"id\": 1.5, \"method\": \"hello\"}\n"}
+{"recv":{"schema":"agentic/1","id":null,"ok":false,"error":{"code":"invalid_request","phase":"rejected","message":"id must be a string of 1 to 128 characters or a safe integer"}}}
+{"exit":65}

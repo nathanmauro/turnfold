@@ -1,3 +1,4 @@
+import { GREASE_PREFIX } from './grease.js';
 import {
   type ContractIssue,
   type ContractSchema,
@@ -308,6 +309,10 @@ class Linter {
 
     for (const [name, property] of Object.entries(properties)) {
       const at = `${path}/properties/${name}`;
+
+      if (name.startsWith(GREASE_PREFIX)) {
+        this.add(at, `no name in the contract starts with ${GREASE_PREFIX}: grease owns those`);
+      }
 
       this.node(property, at);
 

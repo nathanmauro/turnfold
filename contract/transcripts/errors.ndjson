@@ -1,0 +1,25 @@
+{"transcript":"agentic/1","args":["--root","@ROOT@/claude"],"env":{"AGENTIC_STATE_DIR":"@ROOT@/state"},"name":"errors","about":"Requests the server answers with an error and survives. rejected: it never started. failed: it started and could not answer. The last hello shows the connection is still good."}
+{"send":{"id":1,"method":"frobnicate"}}
+{"recv":{"schema":"agentic/1","id":1,"ok":false,"error":{"code":"unknown_method","phase":"rejected","message":"unknown method: frobnicate"}}}
+{"send":{"id":2,"method":"commands"}}
+{"recv":{"schema":"agentic/1","id":2,"ok":false,"error":{"code":"bad_params","phase":"rejected","message":"/params/session is required"}}}
+{"send":{"id":3,"method":"commands","params":{"session":"sess-cli-test-001","verbose":true}}}
+{"recv":{"schema":"agentic/1","id":3,"ok":false,"error":{"code":"bad_params","phase":"rejected","message":"/params/verbose is not a property this contract has"}}}
+{"send":{"id":4,"method":"sessions","params":{"limit":"ten"}}}
+{"recv":{"schema":"agentic/1","id":4,"ok":false,"error":{"code":"bad_params","phase":"rejected","message":"/params/limit must be integer, not string"}}}
+{"send":{"id":5,"method":"hello","params":{"schema":"agentic/2"}}}
+{"recv":{"schema":"agentic/1","id":5,"ok":false,"error":{"code":"unsupported_schema","phase":"rejected","message":"this server speaks agentic/1"}}}
+{"sendText":"{\"id\": 6, \"method\": \"hello\", \"trace\": true}\n"}
+{"recv":{"schema":"agentic/1","id":6,"ok":false,"error":{"code":"invalid_request","phase":"rejected","message":"a request has id, method and params, not \"trace\""}}}
+{"send":{"id":7,"method":"commands","params":{"session":"no-such-session"}}}
+{"recv":{"schema":"agentic/1","id":7,"ok":false,"error":{"code":"not_found","phase":"failed","message":"Session not found: no-such-session"}}}
+{"send":{"id":8,"method":"explain","params":{"session":"sess-cli-test-001","command":"99"}}}
+{"recv":{"schema":"agentic/1","id":8,"ok":false,"error":{"code":"not_found","phase":"failed","message":"Command not found: 99"}}}
+{"send":{"id":9,"method":"infra.status","params":{"stack":"nowhere"}}}
+{"recv":{"schema":"agentic/1","id":9,"ok":false,"error":{"code":"not_found","phase":"failed","message":"Unknown stack: nowhere"}}}
+{"send":{"id":10,"method":"commands","params":{"session":"../etc/passwd"}}}
+{"recv":{"schema":"agentic/1","id":10,"ok":false,"error":{"code":"bad_params","phase":"rejected","message":"/params/session must match ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"}}}
+{"send":{"id":11,"method":"hello"}}
+{"recv":{"schema":"agentic/1","id":11,"ok":true,"result":{"server":"ae","version":"0.1.0","contract":{"id":"urn:agentic-sdk:schema:agentic-1","revision":0,"digest":"sha256:3aace5f51f3bc5da8d97f525d4e9150b55b9cb3e273e5560655c59130d145575"},"pid":12395,"pidStart":"Sat Nov 28 23:13:41 2026","methods":["hello","sessions","commands","explain","output","doctor","infra.status","execute"],"allow":[],"limits":{"maxLineBytes":1048576,"maxInFlight":64,"maxResponseBytes":8388608}}},"ignore":["/result/pid","/result/pidStart","/result/version","/result/contract/revision","/result/contract/digest"]}
+{"close":true}
+{"exit":0}

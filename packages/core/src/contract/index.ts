@@ -1,3 +1,5 @@
+import { type Grease, createGrease } from './grease.js';
+import { readContractValue } from './read.js';
 import { CONTRACT_DIGEST, CONTRACT_SCHEMA_TEXT } from './schema.gen.js';
 import {
   type ContractIssue,
@@ -6,7 +8,9 @@ import {
   validateContract,
 } from './validate.js';
 
+export * from './grease.js';
 export * from './lint.js';
+export * from './read.js';
 export * from './validate.js';
 export { CONTRACT_DIGEST, CONTRACT_SCHEMA_TEXT };
 
@@ -64,4 +68,17 @@ export function checkContract(
   opts: ValidateOptions = {}
 ): ContractIssue[] {
   return validateContract(CONTRACT_SCHEMA, def, value, opts);
+}
+
+/**
+ * Reads a response value as a client must: unknown properties dropped, unknown values of an
+ * open enum read as the schema's fallback. See `read.ts`.
+ */
+export function readContract(def: string, value: unknown): unknown {
+  return readContractValue(CONTRACT_SCHEMA, def, value);
+}
+
+/** Grease for the published contract. See `grease.ts`. */
+export function contractGrease(seed: number): Grease {
+  return createGrease(CONTRACT_SCHEMA, seed);
 }

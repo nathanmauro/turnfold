@@ -1,0 +1,720 @@
+#!/usr/bin/env node
+import { spawn, spawnSync } from 'node:child_process';
+import {
+  cpSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
+import { fileURLToPath } from 'node:url';
+
+/**
+ * Recorded conversations with the real `ae serve --stdio`, and the means to hold a server
+ * to them again.
+ *
+ *   node scripts/transcripts.mjs record   run every scenario below and write what the
+ *                                         server said to contract/transcripts/<name>.ndjson
+ *   node scripts/transcripts.mjs check    replay every transcript; exit 1 on a difference
+ *
+ * A transcript is NDJSON: a header, then steps in the order they happen (the format is
+ * described in contract/README.md). Every `send` and `recv` in one is a line that really
+ * crossed the pipe, so a client in any language can be written against the file.
+ *
+ * A scenario is a transcript with its `recv` steps still empty. Recording is replaying with
+ * nothing to compare against: the same code sends, waits and captures either way.
+ */
+
+const HERE = fileURLToPath(new URL('.', import.meta.url));
+
+export const AE_BIN = join(HERE, '../packages/cli/dist/cli.js');
+export const TRANSCRIPT_DIR = join(HERE, '../contract/transcripts');
+export const FIXTURE_DIR = join(TRANSCRIPT_DIR, 'fixture');
+
+const ROOT_MARK = '@ROOT@';
+const LINE_TIMEOUT_MS = 60_000;
+
+// ---------------------------------------------------------------------------------------
+// JSON Pointer, as much of it as a transcript uses.
+
+function pointerKeys(pointer) {
+  return pointer
+    .split('/')
+    .slice(1)
+    .map((key) => key.replace(/~1/g, '/').replace(/~0/g, '~'));
+}
+
+function pointerGet(document, pointer) {
+  return pointerKeys(pointer).reduce((at, key) => at?.[key], document);
+}
+
+function pointerSet(document, pointer, value) {
+  const keys = pointerKeys(pointer);
+  const parent = keys.slice(0, -1).reduce((at, key) => at[key], document);
+
+  parent[keys.at(-1)] = value;
+}
+
+function pointerDelete(document, pointer) {
+  const keys = pointerKeys(pointer);
+  const parent = keys.slice(0, -1).reduce((at, key) => at?.[key], document);
+
+  if (parent !== null && typeof parent === 'object') {
+    delete parent[keys.at(-1)];
+  }
+}
+
+/** Replaces `from` with `to` in every string of a JSON value, keys excepted. */
+function mapStrings(value, from, to) {
+  if (typeof value === 'string') {
+    return value.split(from).join(to);
+  }
+
+  if (Array.isArray(value)) {
+    return value.map((entry) => mapStrings(entry, from, to));
+  }
+
+  if (value !== null && typeof value === 'object') {
+    return Object.fromEntries(
+      Object.entries(value).map(([key, entry]) => [key, mapStrings(entry, from, to)])
+    );
+  }
+
+  return value;
+}
+
+// ---------------------------------------------------------------------------------------
+// The fixture: a directory copied to a fresh place, with @ROOT@ in any file made real.
+
+function eachFile(dir, visit) {
+  for (const name of readdirSync(dir)) {
+    const path = join(dir, name);
+
+    if (statSync(path).isDirectory()) {
+      eachFile(path, visit);
+    } else {
+      visit(path);
+    }
+  }
+}
+
+/** A private copy of the fixture. The caller removes it. */
+export function materializeFixture() {
+  // realpath: on macOS the temp dir is a symlink, and the server reports canonical paths.
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'agentic-transcript-')));
+
+  cpSync(FIXTURE_DIR, root, { recursive: true });
+
+  eachFile(root, (path) => {
+    const bytes = readFileSync(path);
+
+    if (bytes.includes(ROOT_MARK)) {
+      writeFileSync(path, bytes.toString('utf8').split(ROOT_MARK).join(root));
+    }
+  });
+
+  return root;
+}
+
+// ---------------------------------------------------------------------------------------
+// The server under replay.
+
+function startServer(args, env) {
+  const child = spawn(process.execPath, [AE_BIN, 'serve', '--stdio', ...args], {
+    env,
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+
+  const lines = [];
+  const waiters = [];
+  let rest = '';
+  let ended = false;
+  let stderr = '';
+
+  const wake = () => {
+    while (waiters.length > 0 && (lines.length > 0 || ended)) {
+      waiters.shift()(lines.length > 0 ? lines.shift() : null);
+    }
+  };
+
+  child.stdout.setEncoding('utf8');
+
+  child.stdout.on('data', (chunk) => {
+    rest += chunk;
+
+    for (let at = rest.indexOf('\n'); at >= 0; at = rest.indexOf('\n')) {
+      lines.push(rest.slice(0, at));
+      rest = rest.slice(at + 1);
+    }
+
+    wake();
+  });
+
+  child.stdout.on('end', () => {
+    ended = true;
+    wake();
+  });
+
+  child.stderr.setEncoding('utf8');
+  child.stderr.on('data', (chunk) => {
+    stderr += chunk;
+  });
+
+  // A scenario that ends the connection on purpose must not die of the EPIPE it caused.
+  child.stdin.on('error', () => undefined);
+
+  const exited = new Promise((resolve) => child.once('close', (code) => resolve(code)));
+
+  return {
+    child,
+    exited,
+    stderr: () => stderr,
+    write: (data) => child.stdin.write(data),
+    close: () => child.stdin.end(),
+
+    /** The next line the server wrote, or null once it has closed its output. */
+    nextLine() {
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(
+          () => reject(new Error(`no line from the server in ${LINE_TIMEOUT_MS} ms`)),
+          LINE_TIMEOUT_MS
+        );
+
+        waiters.push((line) => {
+          clearTimeout(timer);
+          resolve(line);
+        });
+
+        wake();
+      });
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------------------
+// Replay.
+
+export class TranscriptMismatch extends Error {
+  name = 'TranscriptMismatch';
+}
+
+/** Reads a transcript file into its header and steps. */
+export function loadTranscript(path) {
+  const [header, ...steps] = readFileSync(path, 'utf8')
+    .split('\n')
+    .filter((line) => line.trim() !== '')
+    .map((line) => JSON.parse(line));
+
+  return { header, steps };
+}
+
+export function listTranscripts() {
+  return readdirSync(TRANSCRIPT_DIR)
+    .filter((name) => name.endsWith('.ndjson'))
+    .sort()
+    .map((name) => join(TRANSCRIPT_DIR, name));
+}
+
+function missingRequirement(header) {
+  return (header.requires ?? []).find((tool) => spawnSync(tool, ['version']).status !== 0);
+}
+
+/**
+ * Runs a transcript against the real binary.
+ *
+ * - `record: true` returns the steps with every `recv` and `exit` filled in from what the
+ *   server did, instead of comparing.
+ * - `grease: N` starts the server with `--grease=N`. What it says is then compared the way a
+ *   client reads it (`read`), since the lines themselves are no longer the recorded ones.
+ * - `read(response, method)` turns a response into what the comparison looks at. Default:
+ *   the response itself, so a replay without grease is exact.
+ * - `check(response, method)` is told every line the server wrote.
+ *
+ * Returns `{ skipped }` when the transcript needs a tool this machine lacks.
+ */
+export async function runTranscript(transcript, opts = {}) {
+  const { header, steps } = transcript;
+  const read = opts.read ?? ((response) => response);
+  const lacking = missingRequirement(header);
+
+  if (lacking) {
+    return { skipped: `${lacking} is not installed`, steps: [] };
+  }
+
+  const root = materializeFixture();
+  const real = (value) => mapStrings(value, ROOT_MARK, root);
+  const marked = (value) => mapStrings(value, root, ROOT_MARK);
+  const env = { ...process.env, ...real(header.env ?? {}) };
+  const variables = new Map();
+  const methods = new Map();
+  const recorded = [];
+
+  let server;
+
+  const fail = (index, message) => {
+    const where = `${header.name}, step ${index + 1} (${Object.keys(steps[index])[0]})`;
+
+    return new TranscriptMismatch(`${where}: ${message}\nstderr: ${server?.stderr() ?? ''}`);
+  };
+
+  try {
+    for (const argv of real(header.setup ?? [])) {
+      const done = spawnSync(process.execPath, [AE_BIN, ...argv], { env, encoding: 'utf8' });
+
+      if (done.status !== 0) {
+        throw new Error(`${header.name}: setup "ae ${argv.join(' ')}" failed: ${done.stderr}`);
+      }
+    }
+
+    const grease = opts.grease === undefined ? [] : [`--grease=${opts.grease}`];
+
+    server = startServer([...real(header.args ?? []), ...grease], env);
+
+    for (const [index, step] of steps.entries()) {
+      if ('send' in step) {
+        const request = structuredClone(step.send);
+
+        for (const [pointer, name] of Object.entries(step.use ?? {})) {
+          pointerSet(request, pointer, variables.get(name));
+        }
+
+        methods.set(JSON.stringify(request.id), request.method);
+        server.write(`${JSON.stringify(request)}\n`);
+        recorded.push({ ...step, send: request });
+      } else if ('sendText' in step) {
+        server.write(step.sendText);
+        recorded.push(step);
+      } else if ('sendHex' in step) {
+        server.write(Buffer.from(step.sendHex.replace(/\s+/g, ''), 'hex'));
+        recorded.push(step);
+      } else if ('write' in step) {
+        writeFileSync(join(root, step.write), step.text);
+        recorded.push(step);
+      } else if ('close' in step) {
+        server.close();
+        recorded.push(step);
+      } else if ('recv' in step) {
+        const line = await server.nextLine();
+
+        if (line === null) {
+          throw fail(index, 'the server closed its output; a response was expected');
+        }
+
+        const response = JSON.parse(line);
+        const method = methods.get(JSON.stringify(response.id));
+
+        opts.check?.(response, method);
+
+        for (const [name, pointer] of Object.entries(step.capture ?? {})) {
+          variables.set(name, pointerGet(response, pointer));
+        }
+
+        if (opts.record) {
+          recorded.push({ ...step, recv: marked(response) });
+
+          continue;
+        }
+
+        const actual = read(structuredClone(response), method);
+        const expected = read(real(step.recv), method);
+
+        for (const pointer of step.ignore ?? []) {
+          pointerDelete(actual, pointer);
+          pointerDelete(expected, pointer);
+        }
+
+        if (!isDeepStrictEqual(actual, expected)) {
+          throw fail(
+            index,
+            `the server said\n  ${JSON.stringify(actual)}\nthe transcript has\n  ${JSON.stringify(expected)}`
+          );
+        }
+      } else if ('exit' in step) {
+        const extra = await server.nextLine();
+
+        if (extra !== null) {
+          throw fail(index, `a line nobody expected: ${extra.slice(0, 300)}`);
+        }
+
+        const code = await server.exited;
+
+        if (code !== step.exit) {
+          throw fail(index, `the server exited ${code}, not ${step.exit}`);
+        }
+
+        recorded.push(step);
+      } else {
+        throw fail(index, 'is not a step this replayer knows');
+      }
+    }
+
+    return { steps: recorded };
+  } finally {
+    server?.child.kill('SIGKILL');
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+// ---------------------------------------------------------------------------------------
+// The scenarios. Each `recv` here is a slot: recording fills it with what the server said.
+
+const SESSION = 'sess-cli-test-001';
+
+/** What `hello` reports about one process and one build, not about the contract. */
+const HELLO_IGNORE = [
+  '/result/pid',
+  '/result/pidStart',
+  '/result/version',
+  '/result/contract/revision',
+  '/result/contract/digest',
+];
+
+const READ_ONLY = {
+  args: ['--root', `${ROOT_MARK}/claude`],
+  env: { AGENTIC_STATE_DIR: `${ROOT_MARK}/state` },
+};
+
+const recv = (extra = {}) => ({ recv: null, ...extra });
+
+function stackRef(op, stateVersion = 0, stack = 'demo') {
+  const actionIds = {
+    infra_plan: 'infraPlan',
+    infra_apply: 'infraApply',
+    infra_revert: 'infraRevert',
+    infra_drift: 'infraDrift',
+  };
+
+  return {
+    actionId: actionIds[op.op],
+    subject: { kind: 'stack', uri: `infra://stack/${stack}` },
+    target: { kind: 'stack', stack },
+    op,
+    stateVersion,
+    argsHash: '',
+  };
+}
+
+const execute = (id, ref) => ({ id, method: 'execute', params: { ref } });
+
+// A plan names the machine and the moment it was made on; an apply names the plan.
+const PLAN_IGNORE = ['/result/data/id', '/result/data/planHash'];
+const PLACEHOLDER_HASH = 'sha256:'.padEnd(71, '0');
+
+const CREATED_AT = '/result/status/stack/createdAtMs';
+const APPLY_USE = { '/params/ref/op/planHash': 'planHash', '/params/ref/confirmToken': 'token' };
+
+const confirmed = (id, op, stateVersion) =>
+  execute(id, { ...stackRef(op, stateVersion), confirmToken: 'placeholder' });
+
+const revisionIgnore = (index) =>
+  ['planHash', 'startedAtMs', 'finishedAtMs'].map(
+    (name) => `/result/status/revisions/${index}/${name}`
+  );
+
+const SCENARIOS = [
+  {
+    ...READ_ONLY,
+    name: 'reads',
+    about:
+      'Every read method against one small session, then end of input. The server answers in order and exits 0.',
+    steps: [
+      { send: { id: 1, method: 'hello', params: { schema: 'agentic/1' } } },
+      recv({ ignore: HELLO_IGNORE }),
+      { send: { id: 2, method: 'sessions' } },
+      recv({ ignore: ['/result/sessions/0/sizeBytes'] }),
+      { send: { id: 3, method: 'commands', params: { session: SESSION, subagents: true } } },
+      recv(),
+      { send: { id: 4, method: 'commands', params: { session: 'sess-cli', failed: true } } },
+      recv(),
+      { send: { id: 'explain-1', method: 'explain', params: { session: SESSION, command: '1' } } },
+      recv(),
+      { send: { id: 6, method: 'output', params: { session: SESSION, command: '1' } } },
+      recv(),
+      {
+        send: {
+          id: 7,
+          method: 'output',
+          params: { session: SESSION, command: '2', stream: 'merged', raw: true },
+        },
+      },
+      recv(),
+      { send: { id: 8, method: 'doctor', params: { recent: 5 } } },
+      recv({ ignore: ['/result/files/0/sizeBytes'] }),
+      { close: true },
+      { exit: 0 },
+    ],
+  },
+  {
+    ...READ_ONLY,
+    name: 'errors',
+    about:
+      'Requests the server answers with an error and survives. rejected: it never started. failed: it started and could not answer. The last hello shows the connection is still good.',
+    steps: [
+      { send: { id: 1, method: 'frobnicate' } },
+      recv(),
+      { send: { id: 2, method: 'commands' } },
+      recv(),
+      { send: { id: 3, method: 'commands', params: { session: SESSION, verbose: true } } },
+      recv(),
+      { send: { id: 4, method: 'sessions', params: { limit: 'ten' } } },
+      recv(),
+      { send: { id: 5, method: 'hello', params: { schema: 'agentic/2' } } },
+      recv(),
+      { sendText: '{"id": 6, "method": "hello", "trace": true}\n' },
+      recv(),
+      { send: { id: 7, method: 'commands', params: { session: 'no-such-session' } } },
+      recv(),
+      { send: { id: 8, method: 'explain', params: { session: SESSION, command: '99' } } },
+      recv(),
+      { send: { id: 9, method: 'infra.status', params: { stack: 'nowhere' } } },
+      recv(),
+      { send: { id: 10, method: 'commands', params: { session: '../etc/passwd' } } },
+      recv(),
+      { send: { id: 11, method: 'hello' } },
+      recv({ ignore: HELLO_IGNORE }),
+      { close: true },
+      { exit: 0 },
+    ],
+  },
+  {
+    ...READ_ONLY,
+    name: 'read-only',
+    about:
+      'A server started without --allow. A mutating op is not_permitted before the authority sees it; a read-only op reaches the authority, and its refusal is a result, not an error.',
+    steps: [
+      { send: { id: 1, method: 'hello' } },
+      recv({ ignore: HELLO_IGNORE }),
+      { send: execute(2, stackRef({ op: 'infra_apply', planHash: PLACEHOLDER_HASH })) },
+      recv(),
+      { send: execute(3, stackRef({ op: 'infra_plan' })) },
+      recv(),
+      {
+        send: execute(4, {
+          ...stackRef({ op: 'infra_plan' }),
+          target: { kind: 'stack', stack: 'demo', region: 'us-east1' },
+        }),
+      },
+      recv(),
+      { send: execute(5, { ...stackRef({ op: 'infra_plan' }), op: { op: 'infra_teleport' } }) },
+      recv(),
+      { close: true },
+      { exit: 0 },
+    ],
+  },
+  {
+    ...READ_ONLY,
+    name: 'fault-not-json',
+    about:
+      'A line that is not JSON ends the connection. The requests that arrived whole before it still run, in order; the one after it never does. The id null line is last, and the exit code is 65.',
+    steps: [
+      { send: { id: 1, method: 'hello' } },
+      { send: { id: 2, method: 'sessions' } },
+      { sendText: 'GET / HTTP/1.1\n' },
+      { send: { id: 3, method: 'sessions' } },
+      recv({ ignore: HELLO_IGNORE }),
+      recv({ ignore: ['/result/sessions/0/sizeBytes'] }),
+      recv(),
+      { exit: 65 },
+    ],
+  },
+  {
+    ...READ_ONLY,
+    name: 'fault-not-utf8',
+    about: 'Bytes that are not UTF-8 are not a request, whatever they look like.',
+    steps: [
+      { sendHex: '7b 22 69 64 22 3a 31 2c 22 6d 22 3a 22 ff fe 22 7d 0a' },
+      recv(),
+      { exit: 65 },
+    ],
+  },
+  {
+    ...READ_ONLY,
+    name: 'fault-json-rpc',
+    about:
+      'This is not JSON-RPC, and a server that answered as if it were would let a client library hide refusals in a catch block. The line is refused.',
+    steps: [{ sendText: '{"jsonrpc": "2.0", "id": 1, "method": "hello"}\n' }, recv(), { exit: 65 }],
+  },
+  {
+    ...READ_ONLY,
+    name: 'fault-bad-id',
+    about: 'An id the server cannot echo leaves it nothing to answer under.',
+    steps: [{ sendText: '{"id": 1.5, "method": "hello"}\n' }, recv(), { exit: 65 }],
+  },
+  {
+    ...READ_ONLY,
+    name: 'fault-truncated',
+    about:
+      'Input that ends in the middle of a line was cut off. The half line is never run as a request.',
+    steps: [
+      { send: { id: 1, method: 'hello' } },
+      { sendText: '{"id": 2, "method": "sessions"}' },
+      { close: true },
+      recv({ ignore: HELLO_IGNORE }),
+      recv(),
+      { exit: 65 },
+    ],
+  },
+  {
+    name: 'infra-lifecycle',
+    about:
+      'Plan, apply and revert on real Terraform. An apply is refused until the caller sends back the confirm token; a plan made before a change is stale after it; every mutation leaves a receipt.',
+    requires: ['terraform'],
+    setup: [
+      [
+        'infra',
+        'init',
+        '--stack',
+        'demo',
+        '--provider',
+        'terraform',
+        '--spec',
+        `${ROOT_MARK}/spec`,
+      ],
+    ],
+    args: ['--allow', 'infra_apply,infra_revert', '--root', `${ROOT_MARK}/claude`],
+    env: { AGENTIC_STATE_DIR: `${ROOT_MARK}/state` },
+    steps: [
+      { send: { id: 1, method: 'hello' } },
+      recv({ ignore: HELLO_IGNORE }),
+
+      { send: { id: 2, method: 'infra.status', params: { stack: 'demo' } } },
+      recv({ ignore: [CREATED_AT] }),
+
+      { send: execute(3, stackRef({ op: 'infra_plan' })) },
+      recv({ ignore: PLAN_IGNORE, capture: { planHash: '/result/data/planHash' } }),
+
+      // Without the token: refused, with the plan to review and the token to send back.
+      {
+        send: execute(4, stackRef({ op: 'infra_apply', planHash: PLACEHOLDER_HASH })),
+        use: { '/params/ref/op/planHash': 'planHash' },
+      },
+      recv({
+        ignore: [...PLAN_IGNORE, '/result/confirmToken'],
+        capture: { token: '/result/confirmToken' },
+      }),
+
+      { send: confirmed(5, { op: 'infra_apply', planHash: PLACEHOLDER_HASH }, 0), use: APPLY_USE },
+      recv({ ignore: [...PLAN_IGNORE, '/result/receipt/planHash'] }),
+
+      // The same ref again: the stack has moved on, so the version it names is stale.
+      { send: confirmed(6, { op: 'infra_apply', planHash: PLACEHOLDER_HASH }, 0), use: APPLY_USE },
+      recv(),
+
+      { send: execute(7, stackRef({ op: 'infra_drift' }, 1)) },
+      recv({ ignore: ['/result/data/plan/id', '/result/data/plan/planHash'] }),
+
+      // The spec changes on disk, as an engineer's edit would change it.
+      {
+        write: 'spec/main.tf',
+        text: 'resource "terraform_data" "note" {\n  input = "two"\n}\n',
+      },
+
+      { send: execute(8, stackRef({ op: 'infra_plan' }, 1)) },
+      recv({ ignore: PLAN_IGNORE, capture: { planHash: '/result/data/planHash' } }),
+
+      {
+        send: execute(9, stackRef({ op: 'infra_apply', planHash: PLACEHOLDER_HASH }, 1)),
+        use: { '/params/ref/op/planHash': 'planHash' },
+      },
+      recv({
+        ignore: [...PLAN_IGNORE, '/result/confirmToken'],
+        capture: { token: '/result/confirmToken' },
+      }),
+
+      { send: confirmed(10, { op: 'infra_apply', planHash: PLACEHOLDER_HASH }, 1), use: APPLY_USE },
+      recv({ ignore: [...PLAN_IGNORE, '/result/receipt/planHash'] }),
+
+      // Revert converges the stack on the spec of revision 1. It is gated like an apply.
+      { send: execute(11, stackRef({ op: 'infra_revert', targetRevision: 1 }, 2)) },
+      recv({
+        ignore: [...PLAN_IGNORE, '/result/confirmToken'],
+        capture: { token: '/result/confirmToken', planHash: '/result/data/planHash' },
+      }),
+
+      // The caller names the inverse plan it reviewed, so the revert cannot run another one.
+      {
+        send: confirmed(
+          12,
+          { op: 'infra_revert', targetRevision: 1, inversePlanHash: PLACEHOLDER_HASH },
+          2
+        ),
+        use: { '/params/ref/op/inversePlanHash': 'planHash', '/params/ref/confirmToken': 'token' },
+      },
+      recv({ ignore: [...PLAN_IGNORE, '/result/receipt/planHash'] }),
+
+      { send: { id: 13, method: 'infra.status', params: { stack: 'demo' } } },
+      recv({ ignore: [CREATED_AT, ...[0, 1, 2].flatMap(revisionIgnore)] }),
+
+      { close: true },
+      { exit: 0 },
+    ],
+  },
+];
+
+// ---------------------------------------------------------------------------------------
+
+function render({ header, steps }) {
+  return `${[header, ...steps].map((line) => JSON.stringify(line)).join('\n')}\n`;
+}
+
+async function record(only) {
+  for (const { steps, ...header } of SCENARIOS) {
+    if (only.length > 0 && !only.includes(header.name)) {
+      continue;
+    }
+
+    const transcript = { header: { transcript: 'agentic/1', ...header }, steps };
+    const result = await runTranscript(transcript, { record: true });
+
+    if (result.skipped) {
+      console.error(`skipped ${header.name}: ${result.skipped}`);
+
+      continue;
+    }
+
+    writeFileSync(
+      join(TRANSCRIPT_DIR, `${header.name}.ndjson`),
+      render({ header: transcript.header, steps: result.steps })
+    );
+
+    console.error(`recorded ${header.name}: ${result.steps.length} steps`);
+  }
+}
+
+async function check() {
+  let failed = 0;
+
+  for (const path of listTranscripts()) {
+    const transcript = loadTranscript(path);
+
+    try {
+      const result = await runTranscript(transcript);
+
+      console.error(`${result.skipped ? `skipped (${result.skipped})` : 'ok'} ${path}`);
+    } catch (err) {
+      failed += 1;
+      console.error(`FAILED ${path}\n${err.message}`);
+    }
+  }
+
+  return failed === 0 ? 0 : 1;
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  const [verb, ...rest] = process.argv.slice(2);
+
+  if (verb === 'record') {
+    await record(rest);
+  } else if (verb === 'check') {
+    process.exitCode = await check();
+  } else {
+    console.error('usage: node scripts/transcripts.mjs record [name...] | check');
+    process.exitCode = 2;
+  }
+}

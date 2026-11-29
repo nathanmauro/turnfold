@@ -30,7 +30,8 @@ export const CONTRACT_SCHEMA_TEXT: string = String.raw`{
       "error.phase and result.outcome are the classifications. error.code and reason explain them and may gain values.",
       "A receipt is present exactly when something was claimed.",
       "An ActionRef round-trips verbatim: send back the object an action carried, adding only confirmToken.",
-      "A document printed by ae <verb> --json is the result of the matching method with \"schema\": \"agentic/1\" added (x-agentic.documents)."
+      "A document printed by ae <verb> --json is the result of the matching method with \"schema\": \"agentic/1\" added (x-agentic.documents).",
+      "No name in this contract starts with x-grease-, and none ever will. A server run with grease adds properties with such names to every response object, so a client that is not tolerant fails at once; it accepts back the ones inside a ref and nothing else."
     ],
     "methods": {
       "hello": {
@@ -2636,4 +2637,4 @@ export const CONTRACT_SCHEMA_TEXT: string = String.raw`{
 `;
 
 /** What `ae schema --digest` prints: the sha256 of the schema file. */
-export const CONTRACT_DIGEST = 'sha256:3e7e764b9cc46afafd5fea9d679bd9d4c62385b61234915ccb7dfd40ef808687';
+export const CONTRACT_DIGEST = 'sha256:3aace5f51f3bc5da8d97f525d4e9150b55b9cb3e273e5560655c59130d145575';

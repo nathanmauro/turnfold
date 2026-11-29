@@ -20,7 +20,9 @@ import {
   CONTRACT_METHODS,
   CONTRACT_REVISION,
   checkContract,
+  contractGrease,
   formatIssues,
+  stripGrease,
 } from '@agentic-sdk/core/contract';
 import {
   type Authority,
@@ -87,6 +89,11 @@ export interface ServeOptions {
   readonly limits?: Partial<WireLimits>;
   /** Bytes of unwritten responses at which the server stops reading requests. */
   readonly outputHighWaterBytes?: number;
+  /**
+   * A seed turns grease on: every response object gains a property the contract does not
+   * have (`contract/grease.ts`), so a client that is not tolerant fails now, not next year.
+   */
+  readonly grease?: number;
   /** Diagnostics for a human. Never the protocol stream. */
   readonly log?: (text: string) => void;
 }
@@ -158,7 +165,10 @@ function checkParams(method: string, raw: unknown): Params {
   });
 
   if (issues.length > 0) {
-    throw new WireProblem('bad_params', `params${formatIssues(issues)}`.slice(0, 2000));
+    // Each issue is a JSON Pointer into the request line, not into its params.
+    const inRequest = issues.map((issue) => ({ ...issue, path: `/params${issue.path}` }));
+
+    throw new WireProblem('bad_params', formatIssues(inRequest).slice(0, 2000));
   }
 
   return params as Params;
@@ -307,6 +317,7 @@ export function serve(opts: ServeOptions): ServeHandle {
   const outputHighWater = opts.outputHighWaterBytes ?? DEFAULT_OUTPUT_HIGH_WATER_BYTES;
   const allow = new Set<string>(opts.allow ?? []);
   const authority = opts.authority ?? createAuthority({ surface: 'serve-stdio' });
+  const grease = opts.grease === undefined ? undefined : contractGrease(opts.grease);
 
   const adapter = new ClaudeTranscriptAdapter({
     roots: opts.roots,
@@ -345,15 +356,25 @@ export function serve(opts: ServeOptions): ServeHandle {
     phase: WireErrorPhase,
     message: string
   ): void => {
-    const error = { code, phase, message };
+    const response = { schema: SCHEMA_VERSION, id, ok: false, error: { code, phase, message } };
 
     answered += id === null ? 0 : 1;
-    writer.write(`${JSON.stringify({ schema: SCHEMA_VERSION, id, ok: false, error })}\n`);
+    writer.write(`${JSON.stringify(grease ? grease('Response', response) : response)}\n`);
   };
 
-  const respond = (id: WireId, result: unknown, slim?: (result: unknown) => unknown): void => {
-    const encode = (body: unknown): string =>
-      `${JSON.stringify({ schema: SCHEMA_VERSION, id, ok: true, result: body })}\n`;
+  const respond = (id: WireId, name: string, result: unknown, slim?: Method['slim']): void => {
+    const encode = (body: unknown): string => {
+      const response = { schema: SCHEMA_VERSION, id, ok: true, result: body };
+
+      if (!grease) {
+        return `${JSON.stringify(response)}\n`;
+      }
+
+      // The envelope does not describe a result, so the result is greased as what it is.
+      response.result = grease(CONTRACT_METHODS[name].result, body);
+
+      return `${JSON.stringify(grease('Response', response))}\n`;
+    };
 
     const fits = (line: string): boolean => Buffer.byteLength(line) <= limits.maxResponseBytes;
 
@@ -480,6 +501,18 @@ export function serve(opts: ServeOptions): ServeHandle {
     ],
   ]);
 
+  /**
+   * A ref round-trips verbatim, so a greased server gets its own grease back inside one. It
+   * takes that off before the strict check; nothing else about a request is relaxed.
+   */
+  const ungreased = (params: unknown): unknown => {
+    if (!grease || !isPlainObject(params) || !('ref' in params)) {
+      return params;
+    }
+
+    return { ...params, ref: stripGrease(params['ref']) };
+  };
+
   /** Parses one line into a request, or says why it cannot be one. */
   const readEnvelope = (
     line: Buffer
@@ -589,7 +622,7 @@ export function serve(opts: ServeOptions): ServeHandle {
     let params: Params;
 
     try {
-      params = checkParams(name, envelope.params);
+      params = checkParams(name, ungreased(envelope.params));
       method.admit?.(params);
     } catch (err) {
       failFrom(id, err, 'rejected');
@@ -608,7 +641,7 @@ export function serve(opts: ServeOptions): ServeHandle {
     }
 
     if (!(outcome instanceof Promise)) {
-      respond(id, outcome, method.slim);
+      respond(id, name, outcome, method.slim);
 
       return;
     }
@@ -617,7 +650,7 @@ export function serve(opts: ServeOptions): ServeHandle {
 
     outcome
       .then(
-        (result) => respond(id, result, method.slim),
+        (result) => respond(id, name, result, method.slim),
         (err) => failFrom(id, err, 'failed')
       )
       .finally(() => {
@@ -774,16 +807,25 @@ export function serve(opts: ServeOptions): ServeHandle {
 }
 
 export const SERVE_USAGE = [
-  '  ae serve --stdio [--allow <op>[,<op>...]] [--root <dir>] [--no-read-cache]',
+  '  ae serve --stdio [--allow <op>[,<op>...]] [--root <dir>] [--no-read-cache] [--grease[=N]]',
   `      --allow: mutating ops this server may run (${MUTATING_OPS.join(', ')}).`,
   '      Without it the server is read-only: reads, infra plan and infra drift.',
+  '      --grease: add a property the contract does not have to every response object, to',
+  '      find a client that is not tolerant before a newer server does. N seeds what is added.',
 ];
+
+const MAX_SEED = 0xffffffff;
+
+function randomSeed(): number {
+  return Math.floor(Math.random() * (MAX_SEED + 1));
+}
 
 interface ServeArgs {
   readonly stdio: boolean;
   readonly allow: MutatingOpKind[];
   readonly roots?: string[];
   readonly readCache: boolean;
+  readonly grease?: number;
   readonly help: boolean;
 }
 
@@ -792,6 +834,7 @@ function parseServeArgs(argv: readonly string[]): ServeArgs | string {
   let stdio = false;
   let root: string | undefined;
   let readCache = true;
+  let grease: number | undefined;
   let help = false;
 
   for (let i = 0; i < argv.length; i++) {
@@ -806,6 +849,15 @@ function parseServeArgs(argv: readonly string[]): ServeArgs | string {
       readCache = false;
     } else if (key === '--help' || key === '-h') {
       help = true;
+    } else if (key === '--grease') {
+      // The seed is attached or absent: `--grease 7` would read a stray argument as one.
+      const text = eq > 2 ? arg.slice(eq + 1) : undefined;
+
+      grease = text === undefined ? randomSeed() : Number(text);
+
+      if (!Number.isSafeInteger(grease) || grease < 0 || grease > MAX_SEED || text === '') {
+        return '--grease takes a seed from 0 to 4294967295, as --grease=N';
+      }
     } else if (key === '--root') {
       root = takeValue();
 
@@ -832,7 +884,7 @@ function parseServeArgs(argv: readonly string[]): ServeArgs | string {
     }
   }
 
-  return { stdio, allow: [...allow], roots: root ? [root] : undefined, readCache, help };
+  return { stdio, allow: [...allow], roots: root ? [root] : undefined, readCache, grease, help };
 }
 
 /**
@@ -885,8 +937,13 @@ export async function runServeCli(
     roots: args.roots ?? io.roots,
     allow: args.allow,
     readCache: args.readCache,
+    grease: args.grease,
     log: say,
   });
+
+  if (args.grease !== undefined) {
+    say(`ae serve: grease is on (--grease=${args.grease}); responses carry unknown properties\n`);
+  }
 
   const releaseSignals = onStopSignals({
     first: (name, number) => {

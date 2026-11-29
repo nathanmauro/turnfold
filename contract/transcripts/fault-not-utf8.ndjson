@@ -1,0 +1,4 @@
+{"transcript":"agentic/1","args":["--root","@ROOT@/claude"],"env":{"AGENTIC_STATE_DIR":"@ROOT@/state"},"name":"fault-not-utf8","about":"Bytes that are not UTF-8 are not a request, whatever they look like."}
+{"sendHex":"7b 22 69 64 22 3a 31 2c 22 6d 22 3a 22 ff fe 22 7d 0a"}
+{"recv":{"schema":"agentic/1","id":null,"ok":false,"error":{"code":"parse_error","phase":"rejected","message":"the line is not UTF-8 JSON"}}}
+{"exit":65}

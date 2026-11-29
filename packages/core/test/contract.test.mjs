@@ -245,6 +245,13 @@ test('the linter turns away each construct the profile rules out', () => {
       /has no member for the method ping/,
     ],
     [
+      'a property with a name that belongs to grease',
+      (defs) => {
+        defs.WireLimits.properties['x-grease-0001'] = { type: 'boolean' };
+      },
+      /no name in the contract starts with x-grease-/,
+    ],
+    [
       'a required name that is not a property',
       (defs) => {
         defs.WireLimits.required = [...defs.WireLimits.required, 'maxWidgets'];

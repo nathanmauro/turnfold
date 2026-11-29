@@ -1,0 +1,122 @@
+{
+  "vectors": "agentic/1",
+  "kind": "read",
+  "about": "What a client makes of a value from a server newer than itself. reads: the value after dropping properties the schema does not name, reading an unknown open-enum value as its x-agentic-unknown (or keeping it when that is null), and cutting a union member with an unknown discriminator down to its discriminator.",
+  "cases": [
+    {
+      "name": "a value this schema fully describes reads as itself",
+      "def": "WireError",
+      "value": { "code": "not_found", "phase": "failed", "message": "Unknown stack: demo" },
+      "reads": { "code": "not_found", "phase": "failed", "message": "Unknown stack: demo" }
+    },
+    {
+      "name": "an unknown error code is an internal error; the phase still says whether to retry",
+      "def": "WireError",
+      "value": { "code": "rate_limited", "phase": "rejected", "message": "slow down", "retryAfterMs": 5000 },
+      "reads": { "code": "internal_error", "phase": "rejected", "message": "slow down" }
+    },
+    {
+      "name": "an unknown refusal reason is unsupported; it is still a refusal, and nothing changed",
+      "def": "ExecuteResult",
+      "value": { "outcome": "refused", "reason": "quota_exhausted", "detail": "try tomorrow", "quota": { "left": 0 } },
+      "reads": { "outcome": "refused", "reason": "unsupported", "detail": "try tomorrow" }
+    },
+    {
+      "name": "a kind of data this schema does not have is cut down to its kind",
+      "def": "ExecuteResult",
+      "value": { "outcome": "done", "data": { "kind": "infra_forecast", "monthlyCostUsd": 12.5 } },
+      "reads": { "outcome": "done", "data": { "kind": "infra_forecast" } }
+    },
+    {
+      "name": "an unknown receipt status is failed: never assume an apply landed",
+      "def": "ExecuteResult",
+      "value": {
+        "outcome": "done",
+        "receipt": { "kind": "infra", "stack": "demo", "seq": 2, "op": "infra_import", "planHash": "hmac-sha256:65a84605e3ac967b7351ecc808764c04efbdf05b6792e97646c82bcdfbf66683", "status": "partially_applied" }
+      },
+      "reads": {
+        "outcome": "done",
+        "receipt": { "kind": "infra", "stack": "demo", "seq": 2, "op": "infra_import", "planHash": "hmac-sha256:65a84605e3ac967b7351ecc808764c04efbdf05b6792e97646c82bcdfbf66683", "status": "failed" }
+      }
+    },
+    {
+      "name": "an unknown head status is in_doubt: the stack is not known to be idle",
+      "def": "HeadStatus",
+      "value": "migrating",
+      "reads": "in_doubt"
+    },
+    {
+      "name": "an unknown risk is unknown, never read",
+      "def": "CommandRisk",
+      "value": "exfiltrating",
+      "reads": "unknown"
+    },
+    {
+      "name": "an unknown plan action is replace: the most a change can do",
+      "def": "InfraPlanChange",
+      "value": { "address": "google_sql_database.main", "action": "recreate_in_place", "cost": 3 },
+      "reads": { "address": "google_sql_database.main", "action": "replace" }
+    },
+    {
+      "name": "an open enum with no fallback is carried as it came",
+      "def": "Harness",
+      "value": "gemini",
+      "reads": "gemini"
+    },
+    {
+      "name": "a list of open-enum values keeps the ones this schema lacks",
+      "def": "Hello",
+      "value": {
+        "server": "ae",
+        "version": "9.0.0",
+        "contract": { "id": "urn:agentic-sdk:schema:agentic-1", "revision": 12, "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000", "frozen": true },
+        "pid": 4242,
+        "pidStart": null,
+        "methods": ["hello", "subscribe"],
+        "allow": ["infra_apply", "infra_import"],
+        "limits": { "maxLineBytes": 1048576, "maxInFlight": 64, "maxResponseBytes": 8388608, "maxBatch": 16 },
+        "features": ["subscribe"]
+      },
+      "reads": {
+        "server": "ae",
+        "version": "9.0.0",
+        "contract": { "id": "urn:agentic-sdk:schema:agentic-1", "revision": 12, "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000" },
+        "pid": 4242,
+        "pidStart": null,
+        "methods": ["hello", "subscribe"],
+        "allow": ["infra_apply", "infra_import"],
+        "limits": { "maxLineBytes": 1048576, "maxInFlight": 64, "maxResponseBytes": 8388608 }
+      }
+    },
+    {
+      "name": "every entry of a map is data and is kept",
+      "def": "Diagnostics",
+      "value": { "lines": 6, "sidecars": 2, "unknownByType": { "queue-operation": 2 } },
+      "reads": { "lines": 6, "sidecars": 2, "unknownByType": { "queue-operation": 2 } }
+    },
+    {
+      "name": "the envelope does not describe a result: read the result as what its method returns",
+      "def": "Response",
+      "value": { "schema": "agentic/1", "id": 3, "ok": true, "trace": "abc", "result": { "outcome": "refused", "reason": "quota_exhausted" } },
+      "reads": { "schema": "agentic/1", "id": 3, "ok": true, "result": { "outcome": "refused", "reason": "quota_exhausted" } }
+    },
+    {
+      "name": "an error line from a newer server",
+      "def": "Response",
+      "value": { "schema": "agentic/1", "id": null, "ok": false, "error": { "code": "protocol_downgrade", "phase": "rejected", "message": "use agentic/2", "docs": "https://example.invalid" }, "server": "ae 9" },
+      "reads": { "schema": "agentic/1", "id": null, "ok": false, "error": { "code": "internal_error", "phase": "rejected", "message": "use agentic/2" } }
+    },
+    {
+      "name": "greased properties are unknown properties",
+      "def": "WireLimits",
+      "value": { "x-grease-4a7b": [1, "grease", { "x-grease-0001": null }], "maxLineBytes": 1048576, "maxInFlight": 64, "maxResponseBytes": 8388608 },
+      "reads": { "maxLineBytes": 1048576, "maxInFlight": 64, "maxResponseBytes": 8388608 }
+    },
+    {
+      "name": "an unavailable action with a reason from the future",
+      "def": "ActionAvailability",
+      "value": { "ok": false, "reason": "tenant_suspended", "until": "2027-01-01" },
+      "reads": { "ok": false, "reason": "unsupported" }
+    }
+  ]
+}

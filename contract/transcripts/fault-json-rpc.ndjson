@@ -1,0 +1,4 @@
+{"transcript":"agentic/1","args":["--root","@ROOT@/claude"],"env":{"AGENTIC_STATE_DIR":"@ROOT@/state"},"name":"fault-json-rpc","about":"This is not JSON-RPC, and a server that answered as if it were would let a client library hide refusals in a catch block. The line is refused."}
+{"sendText":"{\"jsonrpc\": \"2.0\", \"id\": 1, \"method\": \"hello\"}\n"}
+{"recv":{"schema":"agentic/1","id":null,"ok":false,"error":{"code":"invalid_request","phase":"rejected","message":"this is not a JSON-RPC endpoint"}}}
+{"exit":65}

@@ -289,13 +289,13 @@ test('a request with anything unknown in it, at any depth, never reaches the aut
     assert.deepEqual([response.error.code, response.error.phase], ['bad_params', 'rejected']);
 
     // The message points at what was wrong, as a JSON Pointer into the params.
-    assert.match(response.error.message, /^params\/ref/);
+    assert.match(response.error.message, /^\/params\/ref/);
   }
 
   const beside = await client.send('execute', { ref: good, dryRun: true });
 
   assert.equal(beside.error.code, 'bad_params');
-  assert.match(beside.error.message, /^params\/dryRun/);
+  assert.match(beside.error.message, /^\/params\/dryRun/);
 
   assert.equal(world.executed, 0);
   assert.deepEqual(world.ledgerFiles(), []);
