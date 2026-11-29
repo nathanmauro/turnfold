@@ -2305,6 +2305,14 @@ Not done, and known:
   over the wire. Paging is an addition (two optional params), so it is not frozen out.
 - A rule that contradicts an earlier one passes the gate (finding 23), and "never"
   sentences are not checked against shapes (finding 22).
+- From the fourth read: a server cannot say which schemas it speaks (finding 6; a
+  `Hello.schemas` or a structured `unsupported_schema` is an addition). A `--json` verb that
+  fails has no promised document shape or exit status, and nothing says whether the refs and
+  tokens in a document are sealed or where they are good (finding 8). Nothing records the
+  revision at which an experimental mark was dropped (finding 12; `x-agentic-since` on
+  promotion). Which field and case `sessions.project` matches, the key and null placement of
+  "newest first", `stream` on a merged recording, and an unknown `subject` kind are each left
+  to the implementation (finding 15).
 
 Done since: the working tree is no longer the scratch space of a revert's plan. An earlier
 revision is planned apart from it, so a read never writes it, and two processes, a kill or
@@ -2324,6 +2332,92 @@ A working spec with edits no revision holds no longer gets a revert it could onl
 `authority.inspect(stack)` reads the spec as well as the ledger, and the revert is shown
 `{ ok: false, reason: 'spec_dirty' }` in the status and in every result (`withNextActions` is
 async for this). `status()` stays synchronous and does not read the spec.
+
+**The freeze, re-cut a fourth time (2026-11-29, branch `slice-3`).** The fourth Logos read
+(`~/.blackbox/evals/agentic-sdk-logos/2026-11-29-r1-recut3-redteam.md`) saw only the schema
+file, the kit README and `compat.ts`, and came back with 16 findings; it would not freeze
+revision 1 as it stood, over 6, 9 and 11 for their wording and 1 and 2 for safety. Each was
+checked against the server and the authority before a word changed, since the reader could
+see neither: where the code already did what a finding asked, only the text moved. 13 changed
+something and 3 wait. Everything is folded into revision 1, which is still unpublished.
+
+1. **An unattended client could walk from the plan it judged to one nobody judged, by way
+   of `plan_drifted`. Accepted as text.** A client adds a token only when the refusal's
+   `planHash` is the plan it read and decided on (rule 17); an offer about any other plan is
+   a new offer, shown again (rule 16); and the "stops the second time" count is per intent,
+   what the client set out to do on that stack, not per ref (rule 8).
+2. **"Until the same target is asked about again" was undefined. Accepted as text; the code
+   was already there.** Since the last re-cut a stack keeps one token per confirmation, bound
+   to stack, op kind, plan hash, `stateVersion` and target revision (`infra/confirm.ts`), and
+   the `stale_state` check runs before a token is presented, so a stale request spends
+   nothing. Rule 8 now says that: good once, for a limited time, only while the stack is at
+   the version it was issued at; reads never spend or end one; asking again leaves the first
+   one good, up to 32 a stack; a token belongs to the authority, not the connection, which
+   `ae infra apply --confirm` in another process relies on.
+3. **No sanctioned way to learn what an issued ref does. Accepted, one part stricter.** A
+   client may decide by the `target` and `op` it reads from a copy, and README step 10 says
+   "find an action by its id, check it by its op". Done differently: the finding leaned on
+   the promise that no revision adds a property that narrows a ref. That alone does not make
+   the decision sound, since a property that widened a ref would run more than the client
+   read, so rule 10 now forbids additions that change what a ref asks for in either
+   direction.
+4. **Display strings could carry terminal controls. Accepted, in the code.** The server did
+   not clean them: a plan change's address and summary came straight from the provider. The
+   authority now strips C0, C1 and bidi controls from addresses, summaries and
+   `irreversible` (one line), and from the `detail` of a refusal, a failed apply and a
+   revision (line feed and tab kept; the ledger keeps the raw log). Every action's label
+   passes the same filter in `withSafety`. Rule 19 names those fields and says command text,
+   `present_text` text and a copy's `inline` are not cleaned. Tested with an address and a
+   summary holding `\r`, `ESC[2K` and U+202E, end to end to `infra.status`.
+5. **A revert whose plan is empty was undefined. Accepted as text.** The authority already
+   answered `done` with no receipt and left the working spec as it was (G6 comes before the
+   spec is written). `OpInfraRevert` now says so, and that a dirty working spec is refused
+   `spec_dirty` before anything is planned. The finding's other half (a revert that would
+   change the working spec always asks) is what the code did already.
+6. **Schema negotiation was one-shot. Half accepted.** A hello answered with an error does
+   not count as the first (rule 14). `ae` speaks only `agentic/1` and keeps no hello state,
+   so nothing changed in the server. Listing the schemas a server speaks needs a field
+   (`Hello.schemas` or a structured error), so it waits.
+7. **A client-written ref had two readings. Accepted, the other way round.** The finding
+   proposed `bad_params` for a written ref carrying `actionId`, `subject` or `argsHash`.
+   Decided instead: such a ref may carry them; a server refuses one whose `actionId` is not
+   the op's (`unsupported`, as `validateInfraRef` already did) and ignores the rest. The
+   collision with a greased server's memory of issued refs cannot happen to a correct
+   client: a ref equal to an issued one stripped of seal and grease is one built from an
+   issued ref's parts, which rule 10 already forbids.
+8. **`--json` documents have no failure shape, and their refs and tokens no defined life.
+   Later.**
+9. **Two descriptions contradicted each other on whether a refusal changes anything.
+   Accepted.** A refusal claims nothing and changes no infrastructure and no working spec;
+   on the way the ledger may record an `in_doubt` head as `unknown` (`HeadStatus`,
+   `ExecuteRefused`, `RefusalCode`).
+10. **The order of pipelined requests was unsaid. Accepted as text.** Rule 20 says what the
+    server and the per-stack lane do: requests are read in order and answered in any order;
+    executes that name one stack run in the order read, because everything before the lane
+    in `execute()` is synchronous; a change while another is running or queued is
+    `owned_elsewhere` at once; `infra.status` is not in the lane and reads the stack as it
+    stands.
+11. **Framing left three cases to the parser. Accepted, in the code.** A line with one
+    member name twice in an object, at any depth and compared as decoded, ends the
+    connection (`repeatedMemberName` in `serve.ts`, one pass, run only on lines that
+    parsed); so does a string id with a lone surrogate, which would otherwise have been
+    echoed as U+FFFD. "Digits only" is now "an optional minus sign and digits, never a
+    fraction or an exponent", with `-0` written `0`, which is what `JSON.stringify` already
+    did. Two new fault transcripts carry both cases to the Python kit, which replays them
+    unchanged: it only sends the text.
+12. **A newer client could misread an older server's experimental shape. Later.**
+13. **`pidStart` could not do what it said. Accepted.** Comparable only with another
+    hello's, and no licence to signal `pid`.
+14. **`cliArgv` was ambiguous. Accepted as text.** Element 0 is `ae`, and the confirmation
+    is the same argv with `--confirm <token>` appended, as `packages/cli/src/infra.ts`
+    prints it.
+15. **Read semantics left to the implementation. Later.**
+16. **Two gaps in `compat.ts`. Accepted.** A member of a union is now compared with its
+    match, so a description beside its `$ref` is frozen like any other; and a new property
+    anywhere under `ActionRef`, an `Op*` or a `Target*` definition is a break unless its
+    pointer is in `REVIEWED_REF_ADDITIONS` (empty today).
+
+The 10 mutants of these fixes were each run and each failed a test.
 
 Next: a `cockpit-svc` provider behind the same `InfraProvider` seam, which needs a read-only
 plan verb in `cockpit-svc` first.
