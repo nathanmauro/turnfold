@@ -72,24 +72,43 @@ test('the provider runs in its own process group, away from signals aimed at our
   assert.equal(Number(result.stdout), pid);
 });
 
-test('cancel interrupts, then kills what will not stop', async () => {
+test('cancel interrupts, then kills what will not stop', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'agentic-cancel-'));
+
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  // Each child says when its SIGINT handler is in place; the cancel waits for that. A fixed
+  // delay lost the race whenever a loaded machine took longer to start node.
+  const abortWhenReady = (controller, ready) => async () => {
+    await until(() => existsSync(ready), 'the child to install its handler');
+    controller.abort();
+  };
+
+  const politeReady = join(dir, 'polite');
   const polite = new AbortController();
 
   const stopping = node(
     `process.on('SIGINT', () => { process.stdout.write('bye'); process.exit(0); });
      setInterval(() => undefined, 1000);
-     process.stdout.write('up');`,
-    { cancel: polite.signal, onChild: () => setTimeout(() => polite.abort(), 150) }
+     process.stdout.write('up');
+     require('node:fs').writeFileSync(${JSON.stringify(politeReady)}, '');`,
+    { cancel: polite.signal, onChild: abortWhenReady(polite, politeReady) }
   );
 
   assert.deepEqual(await stopping, { code: 0, stdout: 'upbye', stderr: '', stopped: true });
 
   // A plan changes nothing, so one that ignores the interrupt is killed.
+  const stubbornReady = join(dir, 'stubborn');
   const stubborn = new AbortController();
 
   const killed = await node(
-    `process.on('SIGINT', () => undefined); setInterval(() => undefined, 1000);`,
-    { cancel: stubborn.signal, killAfterMs: 100, onChild: () => setTimeout(() => stubborn.abort(), 150) }
+    `process.on('SIGINT', () => undefined); setInterval(() => undefined, 1000);
+     require('node:fs').writeFileSync(${JSON.stringify(stubbornReady)}, '');`,
+    {
+      cancel: stubborn.signal,
+      killAfterMs: 100,
+      onChild: abortWhenReady(stubborn, stubbornReady),
+    }
   );
 
   assert.equal(killed.code, 128 + 9);
@@ -118,7 +137,11 @@ test('interrupt is one request to stop: it waits however long the provider takes
        setTimeout(() => { process.stdout.write('state saved after ' + interrupts); process.exit(1); }, 400);
      });
      setInterval(() => undefined, 1000);`,
-    { interrupt: controller.signal, killAfterMs: 50, onChild: () => setTimeout(() => controller.abort(), 150) }
+    {
+      interrupt: controller.signal,
+      killAfterMs: 50,
+      onChild: () => setTimeout(() => controller.abort(), 150),
+    }
   );
 
   assert.deepEqual(result, { code: 1, stdout: 'state saved after 1', stderr: '', stopped: true });
@@ -141,7 +164,9 @@ test('a provider outlives a writer that is killed, and finishes its work', async
       require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'done');
     }, 600);`;
 
-  const writer = spawn(process.execPath, [WRITER, script], { stdio: ['ignore', 'pipe', 'inherit'] });
+  const writer = spawn(process.execPath, [WRITER, script], {
+    stdio: ['ignore', 'pipe', 'inherit'],
+  });
 
   writer.stdout.setEncoding('utf8');
 

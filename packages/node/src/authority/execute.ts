@@ -89,6 +89,11 @@ export interface StackStatus {
   readonly stateVersion: number;
   readonly head: HeadStatus;
   readonly entries: readonly LedgerEntry[];
+  /**
+   * The working spec has edits no revision holds, so a revert would be refused. Only
+   * `inspect` reads the spec; `status` leaves this out.
+   */
+  readonly specDirty?: boolean;
 }
 
 export interface InitStackInput {
@@ -105,6 +110,8 @@ export interface Authority {
     opts?: Pick<ExecuteOptions, 'cancel'>
   ): Promise<{ record: StackRecord; log: string }>;
   status(stack: string): StackStatus | null;
+  /** `status`, and whether the working spec holds edits no revision does. Reads the spec. */
+  inspect(stack: string): Promise<StackStatus | null>;
 }
 
 interface StackContext {
@@ -892,7 +899,26 @@ export function createAuthority(opts: AuthorityOptions = {}): Authority {
     };
   };
 
-  return { execute, initStack, status };
+  const inspect = async (stack: string): Promise<StackStatus | null> => {
+    const base = status(stack);
+    const provider = base ? providers[base.stack.provider] : undefined;
+
+    if (!base || !provider) {
+      return base;
+    }
+
+    try {
+      const files = await provider.specFiles(base.stack.specRoot);
+      const ledger = new StackLedger(stackDir(stateDir, stack));
+
+      return { ...base, specDirty: !ledger.holdsSpec(specDigest(files)) };
+    } catch {
+      // A spec root that cannot be read says nothing either way; the revert will say more.
+      return base;
+    }
+  };
+
+  return { execute, initStack, status, inspect };
 }
 
 function revisionView(entry: LedgerEntry, head: HeadStatus | null): InfraRevision {

@@ -34,8 +34,12 @@ export function stackStatusResult(
   runtime: ReadonlySet<RuntimeCap> = INFRA_RUNTIME
 ): InfraStatusResult {
   const view = stackStatusView(status);
+  const specDirty = status.specDirty === true;
 
-  return { status: view, actions: sealActions(resolveStackActions(view, { runtime })) };
+  return {
+    status: view,
+    actions: sealActions(resolveStackActions(view, { runtime, specDirty })),
+  };
 }
 
 /** The plan a result shows, when it shows one. */
@@ -72,19 +76,19 @@ function stackOf(ref: ActionRef): string | undefined {
  * follows a refused revert, or a plan of the revision a revert would go to, is that revert:
  * the same ref before and after, since the token is what binds it to the plan shown.
  */
-export function withNextActions(
-  authority: Pick<Authority, 'status'>,
+export async function withNextActions(
+  authority: Pick<Authority, 'inspect'>,
   ref: ActionRef,
   result: ExecuteResult,
   runtime: ReadonlySet<RuntimeCap> = INFRA_RUNTIME
-): ExecuteResult {
+): Promise<ExecuteResult> {
   const stack = stackOf(ref);
 
   if (result.outcome === 'failed' || stack === undefined) {
     return result;
   }
 
-  const status = authority.status(stack);
+  const status = await authority.inspect(stack);
 
   if (!status) {
     return result;
@@ -101,6 +105,7 @@ export function withNextActions(
 
   const actions = resolveStackActions(stackStatusView(status), {
     runtime,
+    specDirty: status.specDirty === true,
     ...(plan && !ran && pastRevision === undefined ? { plan } : {}),
     ...(pendingRevert ? { revert: pendingRevert } : {}),
   });

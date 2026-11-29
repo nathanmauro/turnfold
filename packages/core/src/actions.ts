@@ -810,6 +810,11 @@ export interface ResolveStackActionsOptions {
   readonly plan?: InfraPlanArtifact;
   /** The revert to offer. Default: back to `revertTargetOf(status)`, when there is one. */
   readonly revert?: RevertOffer;
+  /**
+   * The working spec has edits no revision holds. A revert would be refused `spec_dirty`, so
+   * it is shown as unavailable for that reason instead of offered.
+   */
+  readonly specDirty?: boolean;
 }
 
 type InfraOp = Extract<Op, { op: `infra_${string}` }>;
@@ -821,6 +826,8 @@ interface InfraOffer {
   readonly runtime: ReadonlySet<RuntimeCap>;
   /** Another writer holds the stack: nothing that mutates can be offered until it is done. */
   readonly busy: boolean;
+  /** A revert would overwrite edits no revision holds. */
+  readonly specDirty: boolean;
   readonly plan?: InfraPlanArtifact;
   readonly revert?: RevertOffer;
 }
@@ -854,8 +861,12 @@ function infraActions(offer: InfraOffer): ActionDescriptor[] {
       return { ok: false, reason: 'unsupported' };
     }
 
-    return offer.busy && !OP_TABLE[op].safety.readOnly
-      ? { ok: false, reason: 'owned_elsewhere' }
+    if (offer.busy && !OP_TABLE[op].safety.readOnly) {
+      return { ok: false, reason: 'owned_elsewhere' };
+    }
+
+    return op === 'infra_revert' && offer.specDirty
+      ? { ok: false, reason: 'spec_dirty' }
       : { ok: true };
   };
 
@@ -929,6 +940,8 @@ export function resolveInfraActions(
     stateVersion: plan.stateVersion,
     runtime: opts.runtime ?? new Set<RuntimeCap>(),
     busy: false,
+    // A caller with only a plan knows nothing of the working spec; the revert will say.
+    specDirty: false,
     plan,
     ...(opts.revertTo === undefined ? {} : { revert: { targetRevision: opts.revertTo } }),
   });
@@ -970,6 +983,7 @@ export function resolveStackActions(
     stateVersion: status.stateVersion,
     runtime: opts.runtime ?? new Set<RuntimeCap>(),
     busy: status.head === 'in_progress',
+    specDirty: opts.specDirty === true,
     ...(plan && planIsCurrent ? { plan } : {}),
     ...(revert ? { revert } : {}),
   });

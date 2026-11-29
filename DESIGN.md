@@ -2296,7 +2296,6 @@ Not done, and known:
 
 - A provider whose plan hash is not stable asks for confirmation for ever; the rule tells an
   unattended client to stop the second time.
-- A dirty working spec is still offered a revert that can only be refused `spec_dirty`.
 - Between the second `spec_dirty` check and the write after the claim there is no lock on
   the working tree: an edit landing in that window, a few synchronous calls wide, is
   overwritten. The owner's editor is not under any lock of ours.
@@ -2320,6 +2319,11 @@ intent that carries this process's pid but another start time is an earlier proc
 kernel gave the same pid; it is judged like any other writer, so the provider it left
 running still owns the stack. The mutation checks are `pnpm mutants` (`scripts/mutants.mjs`),
 each run in its own process group under a deadline; 25 of 25 are caught.
+
+A working spec with edits no revision holds no longer gets a revert it could only be refused:
+`authority.inspect(stack)` reads the spec as well as the ledger, and the revert is shown
+`{ ok: false, reason: 'spec_dirty' }` in the status and in every result (`withNextActions` is
+async for this). `status()` stays synchronous and does not read the spec.
 
 Next: a `cockpit-svc` provider behind the same `InfraProvider` seam, which needs a read-only
 plan verb in `cockpit-svc` first.

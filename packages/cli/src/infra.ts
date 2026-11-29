@@ -299,7 +299,7 @@ export async function runInfraCli(
     }
 
     if (verb === 'log') {
-      const status = authority.status(stack);
+      const status = await authority.inspect(stack);
 
       if (!status) {
         io.stderr(`Unknown stack: ${stack}\n`);
@@ -500,9 +500,10 @@ export async function runInfraCli(
 
       // The revert the result offers goes to the last revision that applied, which is not
       // always the one before this.
-      const undo = result.actions?.find((action) => action.id === 'infraRevert')?.effect;
+      const revert = result.actions?.find((action) => action.id === 'infraRevert');
+      const undo = revert?.effect;
 
-      if (undo?.kind === 'invoke' && undo.cliArgv) {
+      if (revert?.availability.ok && undo?.kind === 'invoke' && undo.cliArgv) {
         io.stdout(`Undo: ${undo.cliArgv.join(' ')}\n`);
       }
 

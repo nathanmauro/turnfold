@@ -47,7 +47,7 @@ async function makeWorld(t, files = { 'a.txt': '1' }, providerOpts = {}) {
 
   /** What a surface answers: the authority's result with the actions that follow from it. */
   world.execute = async (ref, runtime = INFRA_RUNTIME) => {
-    const result = withNextActions(
+    const result = await withNextActions(
       world.authority,
       ref,
       await world.authority.execute(ref),
@@ -326,3 +326,56 @@ test('a failed apply offers nothing itself; the status offers the way back', asy
   assert.deepEqual(issued(after, 'infraRevert').op, { op: 'infra_revert', targetRevision: 1 });
   assert.equal(issued(after, 'infraRevert').stateVersion, 2);
 });
+
+test('a working spec with edits no revision holds shows its revert as unavailable, spec_dirty', async (t) => {
+  const world = await makeWorld(t);
+  const plan = await world.execute(issued(world.status(), 'infraPlan'));
+  const applyRef = issued(plan, 'infraApply');
+  const asked = await world.execute(applyRef);
+
+  await world.execute({ ...applyRef, confirmToken: asked.confirmToken });
+  writeSpec(world.specRoot, { 'a.txt': '2' });
+
+  const second = await world.execute(
+    issued(await world.execute(issued(plan, 'infraPlan')), 'infraApply')
+  );
+  const applied = await world.execute({
+    ...issued(second, 'infraApply'),
+    confirmToken: second.confirmToken,
+  });
+
+  assert.equal(applied.receipt.seq, 2);
+  assert.deepEqual(revertOf(applied).availability, { ok: true });
+
+  // An edit no revision holds: a revert would overwrite it, so it is not offered as takeable.
+  writeSpec(world.specRoot, { 'a.txt': 'scratch' });
+
+  const dirty = await world.execute(issued(applied, 'infraPlan'));
+  const inspected = stackStatusResult(await world.authority.inspect('demo'));
+
+  assertConforms('InfraStatusResult', inspected);
+
+  for (const result of [dirty, inspected]) {
+    assert.deepEqual(revertOf(result).availability, { ok: false, reason: 'spec_dirty' });
+  }
+
+  // The revert it shows is refused for exactly that reason when sent anyway.
+  const refused = await world.execute(JSON.parse(JSON.stringify(revertOf(dirty).effect.ref)));
+
+  assert.equal(refused.reason, 'spec_dirty');
+
+  // Back on a spec a revision holds, the revert can be taken again.
+  writeSpec(world.specRoot, { 'a.txt': '2' });
+
+  const clean = stackStatusResult(await world.authority.inspect('demo'));
+
+  assert.deepEqual(revertOf(clean).availability, { ok: true });
+});
+
+function revertOf(result) {
+  const action = result.actions.find((entry) => entry.id === 'infraRevert');
+
+  assert.ok(action, `infraRevert is among ${result.actions.map((entry) => entry.id)}`);
+
+  return action;
+}

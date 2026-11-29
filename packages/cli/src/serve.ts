@@ -498,8 +498,7 @@ export function serve(opts: ServeOptions): ServeHandle {
 
     // The limit is of the line, as it is for a request: the line feed that ends it is not
     // counted on either side.
-    const fits = (line: string): boolean =>
-      Buffer.byteLength(line) - 1 <= limits.maxResponseBytes;
+    const fits = (line: string): boolean => Buffer.byteLength(line) - 1 <= limits.maxResponseBytes;
 
     let line = encode(result);
 
@@ -600,9 +599,9 @@ export function serve(opts: ServeOptions): ServeHandle {
     [
       'infra.status',
       {
-        run: (params) => {
+        run: async (params) => {
           const stack = String(params['stack']);
-          const status = authority.status(stack);
+          const status = await authority.inspect(stack);
 
           if (!status) {
             throw new WireProblem('not_found', `Unknown stack: ${stack}`);
