@@ -57,6 +57,7 @@ jobs:
           npm install -g npm@latest
           version="${GITHUB_REF_NAME#v}"
           for pkg in core node cli; do
-            tarball="dist-tarballs/nathanmauro-agentic-sdk-$pkg-$version.tgz"
+            # A bare dir/file.tgz reads as a GitHub user/repo shorthand to npm 12; ./ makes it a path.
+            tarball="./dist-tarballs/nathanmauro-agentic-sdk-$pkg-$version.tgz"
             npm publish "$tarball" --access public --provenance
           done
