@@ -22,7 +22,9 @@ export type WireIdOrNull = string | number | null;
 
 /**
  * Names one agent session, optionally a subagent of it and an item or turn in it:
- * agent://<harness>/<nativeId>[/sub/<agentId>][#item=<id>|#turn=<id>].
+ * agent://<harness>/<nativeId>[/sub/<agentId>][#item=<id>|#turn=<id>]. The id segment is the
+ * server's own encoding of the harness's id: compare a uri or send it back, never build one from a
+ * nativeId.
  */
 export type SessionUri = string & { readonly __brand: 'SessionUri' };
 
@@ -50,12 +52,17 @@ export type PlanHash = string & { readonly __brand: 'PlanHash' };
  */
 export type ConfirmToken = string & { readonly __brand: 'ConfirmToken' };
 
-/** A session id, or a prefix of one that matches a single session. Never a path. */
+/**
+ * Names one session: a SessionUri without a subagent or a fragment, a session id, or a prefix of an
+ * id. Tried in that order. A uri or a full id matches exactly; a prefix must match a single
+ * session, and one that matches several is not_found. Never a path.
+ */
 export type SessionSelector = string;
 
 /**
- * A one-based index among the session's active commands, a command id, or a prefix of an id that
- * matches a single command.
+ * A one-based index among the session's commands, a command id, or a prefix of an id. Tried in that
+ * order. Text that is all digits is an index and nothing else; a full id matches exactly; a prefix
+ * must match a single command, and one that matches several is not_found.
  */
 export type CommandSelector = string;
 
@@ -68,7 +75,8 @@ export type ItemRef = {
 
 /**
  * Stands for content the server holds, such as a command's full output. It never carries a path or
- * an offset.
+ * an offset. It is read with output: itemId is the command and part is the stream. A part that
+ * output has no stream for cannot be read in this revision.
  */
 export type BlobHandle = {
   readonly sessionUri: SessionUri;
@@ -166,15 +174,24 @@ export type SessionFact = {
 /** One row of the session list. Cheap to produce: the transcript is not folded. */
 export type SessionListItem = {
   readonly uri: SessionUri;
-  readonly sessionId: string;
+  readonly harness: Harness;
+  /** The id the harness itself uses for the session. */
+  readonly nativeId: string;
   readonly title: SessionTitle;
   readonly cwd: string | null;
   readonly gitBranch?: string;
-  readonly projectSlug: string;
+  /**
+   * The project the harness files the session under. null when the harness has no such grouping.
+   */
+  readonly projectSlug: string | null;
   readonly lastActivityAtMs: number | null;
-  readonly sizeBytes: number;
-  /** Where the transcript is on the server's disk. Display only: no request takes a path. */
-  readonly sourcePath: string;
+  /** Size of the transcript file. null when the harness keeps none. */
+  readonly sizeBytes: number | null;
+  /**
+   * Where the transcript is on the server's disk, or null when the harness keeps none. Display
+   * only: no request takes a path.
+   */
+  readonly sourcePath: string | null;
 };
 
 /** The command is waiting for a person to allow it. */
@@ -420,8 +437,10 @@ export type OpInfraApply = {
 };
 
 /**
- * Converge a stack to the spec of an earlier revision. Two steps: the first restores that spec and
- * returns its plan, the second carries the plan's hash and applies it.
+ * Converge a stack to the spec of an earlier revision. Two steps, like an apply: the first plans
+ * that spec and is refused needs_confirmation with the plan and a token, leaving the working spec
+ * as it was; the second carries the plan's hash and the token, puts that spec in the working tree
+ * and applies it.
  */
 export type OpInfraRevert = {
   readonly op: 'infra_revert';
@@ -501,22 +520,27 @@ export type SubjectStack = {
 export type ActionSubject = SubjectItem | SubjectSession | SubjectStack;
 
 /**
- * Everything needed to ask the authority to run one op. It round-trips verbatim: send back exactly
- * the object an action carried, adding only confirmToken. The authority trusts none of it beyond
- * what it names.
+ * Everything needed to ask the authority to run one op. One that a server issued goes back
+ * verbatim, with only confirmToken added. A client may write one itself from target and op. The
+ * authority trusts none of it beyond what it names.
  */
 export type ActionRef = {
-  readonly actionId: ActionId;
-  readonly subject: ActionSubject;
+  /**
+   * Which action this is, for display. When present it is the one x-agentic.ops names for the op.
+   */
+  readonly actionId?: ActionId;
+  /** What the action is about, for display. */
+  readonly subject?: ActionSubject;
   readonly target: InvokeTarget;
   readonly op: Op;
   /**
    * The version of the target's state the caller saw: for a stack, the stateVersion of the plan or
-   * status it read.
+   * status it read. A mutating op without it, or with an old one, is refused stale_state. A read
+   * ignores it.
    */
-  readonly stateVersion: number;
+  readonly stateVersion?: number;
   /** A display tag for telling two buttons apart. The authority never compares it. */
-  readonly argsHash: string;
+  readonly argsHash?: string;
   readonly confirmToken?: ConfirmToken;
 };
 
@@ -669,7 +693,10 @@ export type InfraReceipt = {
   readonly seq: number;
   readonly op: 'infra_apply' | 'infra_revert';
   readonly planHash: PlanHash;
-  /** What the ledger recorded for the sequence. */
+  /**
+   * What the ledger recorded for the sequence. It explains the outcome it arrives under and never
+   * overrides it.
+   */
   readonly status: 'applied' | 'failed';
 };
 
@@ -696,7 +723,10 @@ export type ExecuteRefused = {
   readonly outcome: 'refused';
   readonly reason: RefusalCode;
   readonly detail?: string;
-  /** Present with needs_confirmation: send the same ref again with this token to go ahead. */
+  /**
+   * Present exactly when the refusal is a question: send the same ref again with this token to go
+   * ahead.
+   */
   readonly confirmToken?: ConfirmToken;
   /** The plan to review, with needs_confirmation and plan_drifted. */
   readonly data?: ExecuteData;
@@ -758,7 +788,10 @@ export type InfraRevision = {
 /** A stack and its ledger. */
 export type InfraStackStatus = {
   readonly stack: InfraStackRecord;
-  /** Sequence of the latest intent: the value a mutating ref must carry as stateVersion. */
+  /**
+   * Sequence of the latest intent: the value a mutating ref must carry as stateVersion. A mutating
+   * execute that carries n and claims anything claims sequence n + 1.
+   */
   readonly stateVersion: number;
   readonly head: HeadStatus;
   /** Oldest first. */
@@ -801,6 +834,10 @@ export type ExplainParams = {
 export type OutputParams = {
   readonly session: SessionSelector;
   readonly command: CommandSelector;
+  /**
+   * Which stream to read: merged when absent. Like every value in a request, one the server does
+   * not know is bad_params.
+   */
   readonly stream?: 'merged' | 'stdout' | 'stderr';
   /** Keep terminal escape sequences. By default they are stripped. */
   readonly raw?: boolean;
@@ -914,7 +951,8 @@ export type OutputResult = {
 export type DoctorFile = {
   /** Where the transcript is on the server's disk. Display only. */
   readonly path: string;
-  readonly sessionId: string;
+  /** The id the harness itself uses for the session. */
+  readonly nativeId: string;
   readonly sizeBytes: number;
   readonly conservationOk: boolean;
   readonly diagnostics: Diagnostics;
@@ -965,8 +1003,9 @@ export type WireError = {
   readonly code: WireErrorCode;
   /**
    * rejected: the server did not start the request; nothing was read, run or changed. failed: the
-   * server started it and could not answer. A read changed nothing; an execute of a mutating op may
-   * have claimed a ledger sequence, so read infra.status before sending it again.
+   * server started it and could not answer. A read changed nothing; a mutating execute may have
+   * claimed a ledger sequence, so read infra.status before sending it again. This says what
+   * happened, not whether another try would work.
    */
   readonly phase: 'rejected' | 'failed';
   /** For a person. Never parse it. */
@@ -994,7 +1033,7 @@ export type ResponseError = {
   readonly error: WireError;
 };
 
-/** One line from the server. Every accepted request gets exactly one, carrying its id. */
+/** One line from the server. Every request with a usable id gets exactly one, carrying its id. */
 export type Response = ResponseOk | ResponseError;
 
 /** A call of hello. */

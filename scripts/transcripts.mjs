@@ -382,21 +382,18 @@ const READ_ONLY = {
 
 const recv = (extra = {}) => ({ recv: null, ...extra });
 
+/**
+ * A ref as a client writes one for a stack it names itself: the target and the op, and for an
+ * op that mutates, the state the client last read. The display fields a server-issued ref
+ * carries are left out, as a client has no use for them.
+ */
 function stackRef(op, stateVersion = 0, stack = 'demo') {
-  const actionIds = {
-    infra_plan: 'infraPlan',
-    infra_apply: 'infraApply',
-    infra_revert: 'infraRevert',
-    infra_drift: 'infraDrift',
-  };
+  const mutates = op.op === 'infra_apply' || op.op === 'infra_revert';
 
   return {
-    actionId: actionIds[op.op],
-    subject: { kind: 'stack', uri: `infra://stack/${stack}` },
     target: { kind: 'stack', stack },
     op,
-    stateVersion,
-    argsHash: '',
+    ...(mutates ? { stateVersion } : {}),
   };
 }
 
@@ -449,6 +446,15 @@ const SCENARIOS = [
       recv(),
       { send: { id: 8, method: 'doctor', params: { recent: 5 } } },
       recv({ ignore: ['/result/files/0/sizeBytes'] }),
+      // A session named by its uri: the whole name, harness included.
+      {
+        send: {
+          id: 9,
+          method: 'commands',
+          params: { session: `agent://claude/${SESSION}`, limit: 1 },
+        },
+      },
+      recv(),
       { close: true },
       { exit: 0 },
     ],
@@ -478,6 +484,16 @@ const SCENARIOS = [
       { send: { id: 9, method: 'infra.status', params: { stack: 'nowhere' } } },
       recv(),
       { send: { id: 10, method: 'commands', params: { session: '../etc/passwd' } } },
+      recv(),
+      // The same id under another harness is another session, and this server has none.
+      {
+        send: { id: 'uri-1', method: 'commands', params: { session: `agent://codex/${SESSION}` } },
+      },
+      recv(),
+      // A uri is a whole name, never a prefix.
+      {
+        send: { id: 'uri-2', method: 'commands', params: { session: 'agent://claude/sess-cli' } },
+      },
       recv(),
       { send: { id: 11, method: 'hello' } },
       recv({ ignore: HELLO_IGNORE }),
@@ -595,6 +611,26 @@ const SCENARIOS = [
       // Without the token: refused, with the plan to review and the token to send back.
       {
         send: execute(4, stackRef({ op: 'infra_apply', planHash: PLACEHOLDER_HASH })),
+        use: { '/params/ref/op/planHash': 'planHash' },
+      },
+      recv({
+        ignore: [...PLAN_IGNORE, '/result/confirmToken'],
+        capture: { token: '/result/confirmToken' },
+      }),
+
+      // An apply that names no state is refused: saying nothing is not saying "latest".
+      {
+        send: execute('no-state', {
+          target: { kind: 'stack', stack: 'demo' },
+          op: { op: 'infra_apply', planHash: PLACEHOLDER_HASH },
+        }),
+        use: { '/params/ref/op/planHash': 'planHash' },
+      },
+      recv(),
+
+      // Asked again, since any token presented or minted replaces the one before it.
+      {
+        send: execute('ask-again', stackRef({ op: 'infra_apply', planHash: PLACEHOLDER_HASH })),
         use: { '/params/ref/op/planHash': 'planHash' },
       },
       recv({

@@ -13,6 +13,7 @@ import {
   type BlobHandle,
   type CommandFact,
   type FoldDiagnostics,
+  type Harness,
   type SessionFact,
   type SessionTitle,
   type SessionUri,
@@ -47,16 +48,21 @@ export interface DiscoveredTranscript {
   readonly mtimeMs: number;
 }
 
+/** The last three are null for a harness that keeps no transcript file; this one always does. */
+/** `agent://<harness>/<id>`: the form of a session uri a selector may take. */
+const SELECTOR_URI_RE = /^agent:\/\/([a-z][a-z0-9-]*)\/([^/#]+)$/;
+
 export interface SessionListItem {
   readonly uri: SessionUri;
-  readonly sessionId: string;
+  readonly harness: Harness;
+  readonly nativeId: string;
   readonly title: SessionTitle;
   readonly cwd: string | null;
   readonly gitBranch?: string;
-  readonly projectSlug: string;
+  readonly projectSlug: string | null;
   readonly lastActivityAtMs: number | null;
-  readonly sizeBytes: number;
-  readonly sourcePath: string;
+  readonly sizeBytes: number | null;
+  readonly sourcePath: string | null;
 }
 
 export interface LoadedSubagent {
@@ -93,7 +99,7 @@ export interface ReadCommandOutputResult {
 
 export interface DoctorFileReport {
   readonly path: string;
-  readonly sessionId: string;
+  readonly nativeId: string;
   readonly sizeBytes: number;
   readonly conservationOk: boolean;
   readonly diagnostics: FoldDiagnostics;
@@ -310,7 +316,8 @@ function summarizeSessionFileFast(entry: DiscoveredTranscript): SessionListItem 
 
   return {
     uri,
-    sessionId: sid,
+    harness: 'claude',
+    nativeId: sid,
     title: mat.session.title,
     cwd: mat.session.cwd,
     ...(mat.session.gitBranch ? { gitBranch: mat.session.gitBranch } : {}),
@@ -544,14 +551,26 @@ export class ClaudeTranscriptAdapter {
   }
 
   /**
-   * Resolves a session id, or a unique prefix of one, among the transcripts under the
-   * registered roots. The input is never treated as a path, and a transcript that is a
+   * Resolves a session uri, a session id, or a unique prefix of an id, among the transcripts
+   * under the registered roots. The input is never treated as a path, and a transcript that is a
    * symlink out of its root does not resolve: this is the lookup a wire surface gets.
    */
-  resolveSessionId(sessionId: string, roots?: readonly string[]): string | null {
+  resolveSessionId(selector: string, roots?: readonly string[]): string | null {
+    const named = SELECTOR_URI_RE.exec(selector);
+
+    // A uri names its harness, and this adapter reads one.
+    if (named && named[1] !== 'claude') {
+      return null;
+    }
+
+    const sessionId = named ? named[2] : selector;
     const discovered = discoverSessionFiles(roots ?? this.customRoots);
     const exact = discovered.find((d) => d.sessionId === sessionId);
-    const prefixMatches = exact ? [] : discovered.filter((d) => d.sessionId.startsWith(sessionId));
+
+    // A uri is a whole name: only a bare id may be a prefix.
+    const prefixMatches =
+      exact || named ? [] : discovered.filter((d) => d.sessionId.startsWith(sessionId));
+
     const match = exact ?? (prefixMatches.length === 1 ? prefixMatches[0] : undefined);
 
     if (!match) {
@@ -790,7 +809,7 @@ export class ClaudeTranscriptAdapter {
 
       files.push({
         path: target.path,
-        sessionId: target.sessionId,
+        nativeId: target.sessionId,
         sizeBytes: target.sizeBytes,
         conservationOk,
         diagnostics: diag,

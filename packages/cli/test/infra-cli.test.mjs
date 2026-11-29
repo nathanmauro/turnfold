@@ -106,7 +106,7 @@ test('ae infra walks plan -> confirm -> apply -> drift -> revert by following it
   assert.equal(revertAsked.code, 3);
   assert.match(revertAsked.out, /- file\.b\.txt {2}delete/);
   assert.match(revertAsked.out, /Not reversible from the spec alone: deletes file\.b\.txt/);
-  assert.match(revertAsked.out, /Back out: ae infra revert demo --to 2 --at 2/);
+  assert.match(revertAsked.out, /The spec in .* is unchanged until you confirm\./);
   assert.deepEqual(readLive(liveDir), { 'a.txt': '2', 'b.txt': 'x' });
 
   const reverted = await ae(...nextCommand(revertAsked.out, 'Confirm'));

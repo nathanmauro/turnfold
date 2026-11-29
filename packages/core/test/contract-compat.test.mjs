@@ -73,10 +73,14 @@ test('each frozen revision only adds to the ones before it', () => {
 // ---------------------------------------------------------------------------------------
 // The gate can tell an addition from a break.
 
-/** The issues of the latest frozen revision against a copy of it that `edit` changed. */
+/**
+ * The issues of the latest frozen revision against a copy of it that `edit` changed. The copy
+ * is the next revision, as any changed file must be.
+ */
 function after(edit) {
   const copy = structuredClone(latest.schema);
 
+  copy['x-agentic'].revision += 1;
   edit(copy.$defs, copy);
 
   return compatIssues(latest.schema, copy).map((issue) => `${issue.path} ${issue.message}`);
@@ -148,6 +152,19 @@ test('an addition passes the gate', () => {
       'a shape that was experimental and is now promised',
       (defs) => {
         delete defs.OpSend['x-agentic-stability'];
+      },
+    ],
+    [
+      'a row of the ops table whose op was never promised',
+      (_defs, schema) => {
+        schema['x-agentic'].ops.diff.data = 'diff';
+      },
+    ],
+    [
+      'the same file with its keys in another order',
+      (defs, schema) => {
+        schema['x-agentic'].revision -= 1;
+        defs.Hello = Object.fromEntries(Object.entries(defs.Hello).reverse());
       },
     ],
   ];
@@ -392,7 +409,7 @@ test('a break does not pass the gate, whichever kind it is', () => {
     [
       'a revision that went backwards',
       (_defs, schema) => {
-        schema['x-agentic'].revision -= 1;
+        schema['x-agentic'].revision = 0;
       },
       /x-agentic\/revision went back/,
     ],
@@ -402,6 +419,63 @@ test('a break does not pass the gate, whichever kind it is', () => {
         schema.$id = 'urn:agentic-sdk:schema:agentic-2';
       },
       /\$id is frozen/,
+    ],
+    [
+      'a change under the old revision number: one revision is one digest',
+      (defs, schema) => {
+        schema['x-agentic'].revision -= 1;
+        defs.Hello.description = 'Said better.';
+      },
+      /\/x-agentic\/revision the schema differs from revision 1 and still carries its number/,
+    ],
+    [
+      'a revision that is not a number',
+      (_defs, schema) => {
+        delete schema['x-agentic'].revision;
+      },
+      /\/x-agentic\/revision must be an integer/,
+    ],
+    [
+      'a keyword the gate has no rule for, on a node that had none',
+      (defs) => {
+        defs.Hello.properties.methods.minItems = 1;
+      },
+      /Hello\/properties\/methods\/minItems is frozen: it was absent/,
+    ],
+    [
+      'a keyword from outside the profile',
+      (defs) => {
+        defs.Hello.properties.version.format = 'semver';
+      },
+      /Hello\/properties\/version\/format is frozen: it was absent/,
+    ],
+    [
+      'a required name with no property behind it',
+      (defs) => {
+        defs.Hello.required.push('tenant');
+      },
+      /Hello\/required gained "tenant"/,
+    ],
+    [
+      'a property of a promised shape marked experimental after the fact',
+      (defs) => {
+        defs.Hello.properties.pid['x-agentic-stability'] = 'experimental';
+      },
+      /Hello\/properties\/pid\/x-agentic-stability is frozen inside a promised shape/,
+    ],
+    [
+      'an experimental member of a promised union that now matches as a sibling',
+      (defs) => {
+        defs.PhaseAwaitingApproval.properties.phase.const = 'running';
+      },
+      /PhaseAwaitingApproval\/properties\/phase is frozen: a union matches this member by/,
+    ],
+    [
+      'an experimental member of a promised union that is no longer an object',
+      (defs) => {
+        defs.PhaseAwaitingApproval.type = 'string';
+      },
+      /PhaseAwaitingApproval\/type is frozen: it was "object"/,
     ],
   ];
 

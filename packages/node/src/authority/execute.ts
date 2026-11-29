@@ -440,11 +440,15 @@ export function createAuthority(opts: AuthorityOptions = {}): Authority {
    * Revert means "converge live state to the spec of revision N", not "undo apply N+1":
    * out-of-band changes make an inverse delta unknowable. This step puts revision N's spec
    * in the working tree; the shared mutation path then plans, confirms and applies it.
+   *
+   * It hands back how to undo itself. The spec stays restored only if the revert goes on to
+   * claim a sequence: a refusal, a request for confirmation included, has to leave nothing
+   * changed, and the plan it shows is made again from the restored spec on the next step.
    */
   const restoreRevision = async (
     ctx: StackContext,
     targetRevision: number
-  ): Promise<Refusal | null> => {
+  ): Promise<Refusal | { readonly undo: () => void }> => {
     if (targetRevision < 1) {
       return refuse('unsupported', 'no_prior_revision: there is no spec before revision 1');
     }
@@ -459,7 +463,7 @@ export function createAuthority(opts: AuthorityOptions = {}): Authority {
     const currentDigest = specDigest(current);
 
     if (currentDigest === target.intent.specDigest) {
-      return null;
+      return { undo: () => undefined };
     }
 
     // Overwriting is safe only when some revision already holds the working spec.
@@ -470,9 +474,11 @@ export function createAuthority(opts: AuthorityOptions = {}): Authority {
       );
     }
 
-    restoreSpec(ctx.record.specRoot, ctx.ledger.readSpec(target.intent.manifest), current);
+    const restored = ctx.ledger.readSpec(target.intent.manifest);
 
-    return null;
+    restoreSpec(ctx.record.specRoot, restored, current);
+
+    return { undo: () => restoreSpec(ctx.record.specRoot, current, restored) };
   };
 
   const runMutation = async (
@@ -513,178 +519,202 @@ export function createAuthority(opts: AuthorityOptions = {}): Authority {
     // crashed applies move live state too.
     const stateVersion = head?.intent.seq ?? 0;
 
+    // A mutation names the state it was decided on. Saying nothing is not saying "latest".
     if (ref.stateVersion !== stateVersion) {
-      return refuse(
-        'stale_state',
-        `the stack is at ${stateVersion}, the request is for ${ref.stateVersion}`
-      );
+      const asked =
+        ref.stateVersion === undefined
+          ? 'the request names no stateVersion'
+          : `the request is for ${ref.stateVersion}`;
+
+      return refuse('stale_state', `the stack is at ${stateVersion}, ${asked}`);
     }
+
+    let undoRestore: (() => void) | null = null;
+    let claimed = false;
 
     if (targetRevision !== undefined) {
-      const refusal = await restoreRevision(ctx, targetRevision);
+      const restored = await restoreRevision(ctx, targetRevision);
 
-      if (refusal) {
-        return refusal;
+      if (isRefusal(restored)) {
+        return restored;
       }
+
+      undoRestore = restored.undo;
     }
 
-    const bindingFor = (hash: string): ConfirmBinding =>
-      targetRevision === undefined
-        ? { stack: record.stack, kind, planHash: hash, stateVersion }
-        : { stack: record.stack, kind, planHash: hash, stateVersion, targetRevision };
-
-    // G4: a presented token is consumed here, before the plan, so it is spent whatever
-    // happens next.
-    const confirmed: ConfirmProof | null =
-      typeof ref.confirmToken === 'string' && expectedHash !== undefined
-        ? consumeConfirmToken(ctx.dir, ref.confirmToken, bindingFor(expectedHash), now())
-        : null;
-
-    // G5: never trust a stored plan. Plan again and compare.
-    const fresh = await freshPlan(ctx, stateVersion, cancel);
-
-    if (isRefusal(fresh)) {
-      return fresh;
-    }
-
-    const { artifact, plan } = fresh;
-
-    if (expectedHash !== undefined && artifact.planHash !== expectedHash) {
-      await provider.discard(plan.handle);
-
-      return refuse(
-        'plan_drifted',
-        'the spec or the live state changed since this plan was made; review the new plan',
-        artifact
-      );
-    }
-
-    // G6: nothing to do is not a mutation and leaves no ledger record.
-    if (plan.changes.length === 0) {
-      await provider.discard(plan.handle);
-
-      return { outcome: 'done', data: artifact };
-    }
-
-    if (!confirmed) {
-      await provider.discard(plan.handle);
-
-      const confirmToken = mintConfirmToken(
-        ctx.dir,
-        bindingFor(artifact.planHash),
-        now(),
-        confirmTtlMs
-      );
-
-      return { outcome: 'refused', reason: 'needs_confirmation', confirmToken, data: artifact };
-    }
-
-    // The last moment a cancel counts. A caller that went away while the plan ran gets no
-    // intent written in its name.
-    if (cancel.aborted) {
-      await provider.discard(plan.handle);
-
-      return cancelled();
-    }
-
-    // C: claim the next sequence. The spec is snapshotted now, from the bytes that were
-    // planned, so a crash during the apply cannot lose the revision.
-    const seq = stateVersion + 1;
-
-    const intent: LedgerIntent = {
-      seq,
-      kind,
-      stack: record.stack,
-      planHash: artifact.planHash,
-      specDigest: fresh.digest,
-      manifest: ledger.putSpec(fresh.files),
-      pid: process.pid,
-      processStart: processStart(process.pid),
-      startedAtMs: now(),
-      ...(targetRevision === undefined ? {} : { targetRevision }),
-      summary: artifact.summary,
-      changes: artifact.changes,
-      origin,
-      confirm: confirmed,
-    };
-
-    if (!ledger.claim(intent)) {
-      await provider.discard(plan.handle);
-
-      return refuse('stale_state', `sequence ${seq} was claimed by another writer`);
-    }
-
-    // A: from here on the result always carries a receipt.
-    const flight = flightKey(record.stack, seq);
-    const receiptBase = {
-      kind: 'infra',
-      stack: record.stack,
-      seq,
-      op: op.op,
-      planHash: artifact.planHash,
-    } as const;
-
-    inFlight.add(flight);
-
-    // The provider runs in its own process group and can outlive this process. Its pid goes
-    // in the ledger so the stack stays owned until it, too, is gone.
-    const onChild = (pid: number): void => {
-      try {
-        ledger.recordChild({ seq, pid, processStart: processStart(pid) });
-      } catch {
-        // The apply is already running; failing to note its pid must not abandon it.
-      }
-    };
-
-    let applied: { ok: boolean; log: string };
-
+    // Whatever ends the revert before a claim, a throw included, the working spec goes back.
     try {
-      applied = await provider.apply(plan.handle, { interrupt, onChild });
-    } catch (err) {
-      applied = { ok: false, log: err instanceof Error ? err.message : String(err) };
-    }
-
-    // O: record what happened. A failed apply may have changed some resources; there is no
-    // automatic rollback, and the next plan diffs against whatever is live.
-    try {
-      ledger.conclude({
-        seq,
-        status: applied.ok ? 'applied' : 'failed',
-        finishedAtMs: now(),
-        ...(applied.ok ? {} : { detail: applied.log.slice(-4000) }),
-        ...(!applied.ok && interrupt.aborted ? { interrupted: true as const } : {}),
-      });
+      return await proceed();
     } finally {
-      inFlight.delete(flight);
+      if (!claimed) {
+        undoRestore?.();
+      }
     }
 
-    await provider.discard(plan.handle);
+    async function proceed(): Promise<ExecuteResult> {
+      const bindingFor = (hash: string): ConfirmBinding =>
+        targetRevision === undefined
+          ? { stack: record.stack, kind, planHash: hash, stateVersion }
+          : { stack: record.stack, kind, planHash: hash, stateVersion, targetRevision };
 
-    if (!applied.ok) {
-      const receipt: InfraReceipt = { ...receiptBase, status: 'failed' };
+      // G4: a presented token is consumed here, before the plan, so it is spent whatever
+      // happens next.
+      const confirmed: ConfirmProof | null =
+        typeof ref.confirmToken === 'string' && expectedHash !== undefined
+          ? consumeConfirmToken(ctx.dir, ref.confirmToken, bindingFor(expectedHash), now())
+          : null;
 
-      return {
-        outcome: 'failed',
-        reason: 'apply_failed',
-        receipt,
-        detail: applied.log.slice(-4000),
+      // G5: never trust a stored plan. Plan again and compare.
+      const fresh = await freshPlan(ctx, stateVersion, cancel);
+
+      if (isRefusal(fresh)) {
+        return fresh;
+      }
+
+      const { artifact, plan } = fresh;
+
+      if (expectedHash !== undefined && artifact.planHash !== expectedHash) {
+        await provider.discard(plan.handle);
+
+        return refuse(
+          'plan_drifted',
+          'the spec or the live state changed since this plan was made; review the new plan',
+          artifact
+        );
+      }
+
+      // G6: nothing to do is not a mutation and leaves no ledger record.
+      if (plan.changes.length === 0) {
+        await provider.discard(plan.handle);
+
+        return { outcome: 'done', data: artifact };
+      }
+
+      if (!confirmed) {
+        await provider.discard(plan.handle);
+
+        const confirmToken = mintConfirmToken(
+          ctx.dir,
+          bindingFor(artifact.planHash),
+          now(),
+          confirmTtlMs
+        );
+
+        return { outcome: 'refused', reason: 'needs_confirmation', confirmToken, data: artifact };
+      }
+
+      // The last moment a cancel counts. A caller that went away while the plan ran gets no
+      // intent written in its name.
+      if (cancel.aborted) {
+        await provider.discard(plan.handle);
+
+        return cancelled();
+      }
+
+      // C: claim the next sequence. The spec is snapshotted now, from the bytes that were
+      // planned, so a crash during the apply cannot lose the revision.
+      const seq = stateVersion + 1;
+
+      const intent: LedgerIntent = {
+        seq,
+        kind,
+        stack: record.stack,
+        planHash: artifact.planHash,
+        specDigest: fresh.digest,
+        manifest: ledger.putSpec(fresh.files),
+        pid: process.pid,
+        processStart: processStart(process.pid),
+        startedAtMs: now(),
+        ...(targetRevision === undefined ? {} : { targetRevision }),
+        summary: artifact.summary,
+        changes: artifact.changes,
+        origin,
+        confirm: confirmed,
       };
+
+      if (!ledger.claim(intent)) {
+        await provider.discard(plan.handle);
+
+        return refuse('stale_state', `sequence ${seq} was claimed by another writer`);
+      }
+
+      claimed = true;
+
+      // A: from here on the result always carries a receipt.
+      const flight = flightKey(record.stack, seq);
+      const receiptBase = {
+        kind: 'infra',
+        stack: record.stack,
+        seq,
+        op: op.op,
+        planHash: artifact.planHash,
+      } as const;
+
+      inFlight.add(flight);
+
+      // The provider runs in its own process group and can outlive this process. Its pid goes
+      // in the ledger so the stack stays owned until it, too, is gone.
+      const onChild = (pid: number): void => {
+        try {
+          ledger.recordChild({ seq, pid, processStart: processStart(pid) });
+        } catch {
+          // The apply is already running; failing to note its pid must not abandon it.
+        }
+      };
+
+      let applied: { ok: boolean; log: string };
+
+      try {
+        applied = await provider.apply(plan.handle, { interrupt, onChild });
+      } catch (err) {
+        applied = { ok: false, log: err instanceof Error ? err.message : String(err) };
+      }
+
+      // O: record what happened. A failed apply may have changed some resources; there is no
+      // automatic rollback, and the next plan diffs against whatever is live.
+      try {
+        ledger.conclude({
+          seq,
+          status: applied.ok ? 'applied' : 'failed',
+          finishedAtMs: now(),
+          ...(applied.ok ? {} : { detail: applied.log.slice(-4000) }),
+          ...(!applied.ok && interrupt.aborted ? { interrupted: true as const } : {}),
+        });
+      } finally {
+        inFlight.delete(flight);
+      }
+
+      await provider.discard(plan.handle);
+
+      if (!applied.ok) {
+        const receipt: InfraReceipt = { ...receiptBase, status: 'failed' };
+
+        return {
+          outcome: 'failed',
+          reason: 'apply_failed',
+          receipt,
+          detail: applied.log.slice(-4000),
+        };
+      }
+
+      const receipt: InfraReceipt = { ...receiptBase, status: 'applied' };
+
+      return { outcome: 'done', receipt, data: artifact };
     }
-
-    const receipt: InfraReceipt = { ...receiptBase, status: 'applied' };
-
-    return { outcome: 'done', receipt, data: artifact };
   };
 
   /** Refs arrive as wire JSON, so their shape is checked, not assumed. */
   const validateInfraRef = (ref: ActionRef): Refusal | null => {
     const op = ref.op;
 
-    if (OP_TABLE[op.op].actionId !== ref.actionId) {
+    // Display fields may be left out. One that is there still may not lie about the op.
+    if (ref.actionId !== undefined && OP_TABLE[op.op].actionId !== ref.actionId) {
       return refuse('unsupported', 'the action id does not match the op');
     }
 
-    if (!Number.isSafeInteger(ref.stateVersion) || ref.stateVersion < 0) {
+    const seen = ref.stateVersion;
+
+    if (seen !== undefined && (!Number.isSafeInteger(seen) || seen < 0)) {
       return refuse('unsupported', 'stateVersion must be a non-negative integer');
     }
 

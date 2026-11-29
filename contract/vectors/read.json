@@ -28,7 +28,7 @@
       "reads": { "outcome": "done", "data": { "kind": "infra_forecast" } }
     },
     {
-      "name": "an unknown receipt status is failed: never assume an apply landed",
+      "name": "an unknown receipt status is carried as it is: outcome says what happened, not status",
       "def": "ExecuteResult",
       "value": {
         "outcome": "done",
@@ -36,7 +36,7 @@
       },
       "reads": {
         "outcome": "done",
-        "receipt": { "kind": "infra", "stack": "demo", "seq": 2, "op": "infra_import", "planHash": "hmac-sha256:65a84605e3ac967b7351ecc808764c04efbdf05b6792e97646c82bcdfbf66683", "status": "failed" }
+        "receipt": { "kind": "infra", "stack": "demo", "seq": 2, "op": "infra_import", "planHash": "hmac-sha256:65a84605e3ac967b7351ecc808764c04efbdf05b6792e97646c82bcdfbf66683", "status": "partially_applied" }
       }
     },
     {
@@ -118,6 +118,7 @@
       "value": { "ok": false, "reason": "tenant_suspended", "until": "2027-01-01" },
       "reads": { "ok": false, "reason": "unsupported" }
     },
-    {"name": "a continuation with a cause and evidence from the future", "def": "Lineage", "value": {"kind": "continuation", "of": "agent://claude/sess-cli-test-001", "cause": "compaction", "evidence": "telemetry", "confidence": 0.9}, "reads": {"kind": "continuation", "of": "agent://claude/sess-cli-test-001", "cause": "handoff", "evidence": "inferred"}}
+    {"name": "a continuation with a cause and evidence from the future", "def": "Lineage", "value": {"kind": "continuation", "of": "agent://claude/sess-cli-test-001", "cause": "compaction", "evidence": "telemetry", "confidence": 0.9}, "reads": {"kind": "continuation", "of": "agent://claude/sess-cli-test-001", "cause": "handoff", "evidence": "inferred"}},
+    {"name": "a ref is kept whole: what a newer server put in it goes back, even an op this schema lacks", "def": "EffectInvoke", "value": {"kind": "invoke", "ref": {"target": {"kind": "stack", "stack": "demo", "workspace": "blue"}, "op": {"op": "infra_import", "address": "aws_s3_bucket.logs"}, "stateVersion": 3, "lease": "bGVhc2U", "x-grease-1f2e": [1]}, "cliArgv": ["ae", "infra", "import", "demo"], "hint": "new"}, "reads": {"kind": "invoke", "ref": {"target": {"kind": "stack", "stack": "demo", "workspace": "blue"}, "op": {"op": "infra_import", "address": "aws_s3_bucket.logs"}, "stateVersion": 3, "lease": "bGVhc2U", "x-grease-1f2e": [1]}, "cliArgv": ["ae", "infra", "import", "demo"]}}
   ]
 }

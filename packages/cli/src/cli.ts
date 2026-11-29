@@ -181,7 +181,7 @@ export function runCli(argv: readonly string[], io: CliIo = DEFAULT_IO): number 
       }
 
       for (const s of body.sessions) {
-        const shortId = sanitizeDisplayText(s.sessionId).slice(0, 12);
+        const shortId = sanitizeDisplayText(s.nativeId).slice(0, 12);
         const when = formatDateShort(s.lastActivityAtMs);
         const title = sanitizeDisplayText(s.title.text).replace(/\s+/g, ' ').slice(0, 64);
         const branch = s.gitBranch ? ` [${sanitizeDisplayText(s.gitBranch)}]` : '';

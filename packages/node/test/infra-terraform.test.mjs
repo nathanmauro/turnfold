@@ -272,13 +272,15 @@ test('real Terraform: plan, hash-bound apply, drift, fail-closed refusal and rev
     assert.equal(live('b.txt'), 'second');
   });
 
-  await t.test('revert restores the earlier spec, then converges live state to it', async () => {
+  await t.test('revert plans the earlier spec, and restores it only once confirmed', async () => {
+    const working = readFileSync(mainTf, 'utf8');
     const asked = await authority.execute(makeRef({ op: 'infra_revert', targetRevision: 2 }, 3));
 
     assert.equal(asked.reason, 'needs_confirmation');
 
-    // Step 1 changed the spec file and nothing else.
-    assert.equal(readFileSync(mainTf, 'utf8'), HEADER);
+    // Step 1 changed nothing: not live state, and not the spec file it planned from.
+    assert.notEqual(working, HEADER);
+    assert.equal(readFileSync(mainTf, 'utf8'), working);
     assert.equal(live('b.txt'), 'second');
     assert.deepEqual(
       asked.data.changes.map((c) => [c.address, c.action]),
@@ -295,6 +297,7 @@ test('real Terraform: plan, hash-bound apply, drift, fail-closed refusal and rev
     );
 
     assert.equal(reverted.outcome, 'done', JSON.stringify(reverted));
+    assert.equal(readFileSync(mainTf, 'utf8'), HEADER);
     assert.equal(reverted.receipt.op, 'infra_revert');
     assert.equal(reverted.receipt.seq, 4);
     assert.equal(live('a.txt'), 'one');

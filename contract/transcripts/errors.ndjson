@@ -18,8 +18,12 @@
 {"send":{"id":9,"method":"infra.status","params":{"stack":"nowhere"}}}
 {"recv":{"schema":"agentic/1","id":9,"ok":false,"error":{"code":"not_found","phase":"failed","message":"Unknown stack: nowhere"}}}
 {"send":{"id":10,"method":"commands","params":{"session":"../etc/passwd"}}}
-{"recv":{"schema":"agentic/1","id":10,"ok":false,"error":{"code":"bad_params","phase":"rejected","message":"/params/session must match ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"}}}
+{"recv":{"schema":"agentic/1","id":10,"ok":false,"error":{"code":"bad_params","phase":"rejected","message":"/params/session must match ^(agent://[a-z][a-z0-9-]{0,31}/)?[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"}}}
+{"send":{"id":"uri-1","method":"commands","params":{"session":"agent://codex/sess-cli-test-001"}}}
+{"recv":{"schema":"agentic/1","id":"uri-1","ok":false,"error":{"code":"not_found","phase":"failed","message":"Session not found: agent://codex/sess-cli-test-001"}}}
+{"send":{"id":"uri-2","method":"commands","params":{"session":"agent://claude/sess-cli"}}}
+{"recv":{"schema":"agentic/1","id":"uri-2","ok":false,"error":{"code":"not_found","phase":"failed","message":"Session not found: agent://claude/sess-cli"}}}
 {"send":{"id":11,"method":"hello"}}
-{"recv":{"schema":"agentic/1","id":11,"ok":true,"result":{"server":"ae","version":"0.1.0","contract":{"id":"urn:agentic-sdk:schema:agentic-1","revision":1,"digest":"sha256:b0a65bfdbf1760d12167377452a45aae5ee87732aaf5cbb454d7d4096ebf636c"},"pid":26177,"pidStart":"Sat Nov 28 23:39:28 2026","methods":["hello","sessions","commands","explain","output","doctor","infra.status","execute"],"allow":[],"limits":{"maxLineBytes":1048576,"maxInFlight":64,"maxResponseBytes":8388608}}},"ignore":["/result/pid","/result/pidStart","/result/version","/result/contract/revision","/result/contract/digest"]}
+{"recv":{"schema":"agentic/1","id":11,"ok":true,"result":{"server":"ae","version":"0.1.0","contract":{"id":"urn:agentic-sdk:schema:agentic-1","revision":1,"digest":"sha256:80c8207f412db30f46cf8469e49293a747cbbe7af0f4d563a45cf82a243df7ad"},"pid":2010,"pidStart":"Sat Nov 28 23:52:27 2026","methods":["hello","sessions","commands","explain","output","doctor","infra.status","execute"],"allow":[],"limits":{"maxLineBytes":1048576,"maxInFlight":64,"maxResponseBytes":8388608}}},"ignore":["/result/pid","/result/pidStart","/result/version","/result/contract/revision","/result/contract/digest"]}
 {"close":true}
 {"exit":0}

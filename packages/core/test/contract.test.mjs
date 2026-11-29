@@ -304,10 +304,26 @@ test('the build carries the schema file byte for byte, and says so', () => {
 });
 
 test('the op table in the schema is the op table in the code', () => {
+  // A row says it is experimental exactly when its op definition does (the linter holds the
+  // two together), so the code's table is compared with that mark taken from the schema.
+  const stabilityOf = (kind) => {
+    const member = CONTRACT_SCHEMA.$defs.Op.oneOf.find(
+      (candidate) => discriminatorConst(CONTRACT_SCHEMA, candidate, 'op') === kind
+    );
+    const stability = CONTRACT_SCHEMA.$defs[member.$ref.split('/').pop()]['x-agentic-stability'];
+
+    return stability === undefined ? {} : { stability };
+  };
+
   const fromCode = Object.fromEntries(
     Object.entries(OP_TABLE).map(([kind, spec]) => [
       kind,
-      { actionId: spec.actionId, mutating: !spec.safety.readOnly, data: spec.data },
+      {
+        actionId: spec.actionId,
+        mutating: !spec.safety.readOnly,
+        data: spec.data,
+        ...stabilityOf(kind),
+      },
     ])
   );
 

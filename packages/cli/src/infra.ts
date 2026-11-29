@@ -426,11 +426,10 @@ export async function runInfraCli(
         const code = reportFailure(io, json, result, confirmArgv);
         const plan = planOf(result);
 
-        // The first revert step rewrites the working spec, so say so and say how to back out.
+        // Nothing moves until the confirm: say so, since the plan is of a spec not on disk.
         if (verb === 'revert' && isConfirmation(result) && plan && !json) {
-          io.stdout(`The spec in ${sanitizeDisplayText(plan.specPath)} now holds that revision.\n`);
           io.stdout(
-            `Back out: ae infra revert ${stack} --to ${plan.stateVersion} --at ${plan.stateVersion}\n`
+            `The spec in ${sanitizeDisplayText(plan.specPath)} is unchanged until you confirm.\n`
           );
         }
 

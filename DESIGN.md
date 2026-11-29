@@ -332,21 +332,39 @@ One JSON object per line in each direction, UTF-8, split on `0x0A`:
   therefore cannot lose `needs_confirmation`, `plan_drifted` or a failed apply's receipt in a
   `catch`. A line carrying a `jsonrpc` key is refused, so nobody mistakes the one for the other.
 - **Three rules a client can rely on.**
-  1. Every accepted request gets exactly one response line carrying its `id` (a string of 1
-     to 128 characters or a safe integer, echoed with its type).
-  2. A response with `id: null` is the last line the server writes. It is held back until
-     every request already started has answered, so a client reads it as "nothing else is
-     coming"; a request with no answer by then never ran.
+  1. Every request line the server reads that has a usable `id` (a string of 1 to 128
+     characters or a safe integer, echoed with its type) gets exactly one response line
+     carrying it, a result or an error. Ids are compared as JSON values: `7` and `7.0` are
+     one id, `7` and `"7"` are two.
+  2. A response with `id: null` is the last line the server writes, and it writes one only
+     when it ends the connection over a line it cannot attribute to a request. It is held
+     back until every request before that line has answered, and nothing after that line is
+     read, so a request with no answer by then never ran. A server that ends for any other
+     reason (end of input, a signal) writes no such line and answers every request it read.
+     Output that just stops with a request unanswered means the server was killed, and
+     nothing is known about that request.
   3. `error.phase` says whether a failed request started, whatever its `code` is.
      `rejected`: nothing was read, run or changed (`bad_params`, `unknown_method`,
      `not_permitted`, `unsupported_schema`, `shutting_down`, and every `id: null` fault).
      `failed`: the server started it and could not answer (`not_found`, `unavailable`,
      `result_too_large`, `internal_error`). After `failed` on a mutating `execute`, read
-     `infra.status` before sending it again.
-- **Two places a client branches, two it only displays.** `error.phase` and
+     `infra.status` before sending it again: a mutating `execute` sent with `stateVersion` n
+     claims sequence n + 1, so that is the sequence to look for. `phase` says what happened,
+     not whether another try would work: `shutting_down` is `rejected` and would succeed on
+     another server, `not_found` is `failed` and will fail again.
+- **What a client branches on, and what it only displays.** `error.phase` and
   `result.outcome` (`done` | `refused` | `failed`) are closed and will never gain a value.
   `error.code` and `reason` explain them and may. A client written today therefore knows what
-  to do with an error code or a refusal reason invented next year.
+  to do with an error code or a refusal reason invented next year. Two things would
+  otherwise send it to an open enum, and each has a rule instead: a refusal that carries
+  `confirmToken` is a question (send the same ref again with the token), whatever its
+  `reason`; and `outcome` says what happened, so a receipt `status` explains it and never
+  overrides it.
+- **Two doors left open, both shut to a client that does not ask.** A line without `ok` is
+  not a response: a server writes one only on a connection whose client asked for it, by a
+  means a later revision defines (progress, events). And a connection speaks `agentic/1`
+  unless its `hello` names another schema the server speaks, so one binary can carry a later
+  contract. `Response` itself is a closed union: `ok` is true or false and both are taken.
 - **Methods:** `hello`, `sessions`, `commands`, `explain`, `output`, `doctor`, `infra.status`
   and `execute`. The read methods share `packages/cli/src/queries.ts` with `ae <verb> --json`,
   so both print the same bodies: a `--json` document is the method's result with `schema`
@@ -356,8 +374,11 @@ One JSON object per line in each direction, UTF-8, split on `0x0A`:
   not name at any depth of the request (a property on the ref, on its op, on its target), is
   `bad_params` with a JSON Pointer into the request line (`/params/ref/target/region`), and
   never reaches the authority.
-- **A request names no paths.** A session is named by id or id prefix (`[A-Za-z0-9._-]`, no
-  separators), `doctor` takes `recent: N` and not a file, and `ae infra init`, which binds a
+- **A request names no paths.** A session is named by its uri (`agent://<harness>/<id>`, the
+  whole name, so a second harness needs no new param), by id, or by an id prefix
+  (`[A-Za-z0-9._-]`, no separators). They are tried in that order, and a prefix that matches
+  several sessions is `not_found`. A command is a one-based index (text that is all digits is
+  nothing else), an id, or an id prefix. `doctor` takes `recent: N` and not a file, and `ae infra init`, which binds a
   stack to a spec directory, is not a method at all. Responses can still show one (a plan's
   `specPath`, a stack's `specRoot`): the parent is local and already trusted with them.
 - **Mutation authority is fixed at spawn.** A server started without `--allow` carries reads
@@ -402,7 +423,7 @@ apply it claimed has an outcome in the ledger. It never abandons a claimed apply
 | sends a second signal                            |                          |                          | provider asked to stop at a safe point; `failed` + receipt, ledger `interrupted` | 128 + n  |
 | stops reading, or closes the server's stdout     | never runs               | refused `cancelled`      | runs to its outcome; the ledger is the answer                                    | 74       |
 | dies with the pipes held open by another process | never runs               | refused `cancelled`      | runs to its outcome (a 1s parent-pid watchdog notices)                           | 74       |
-| sends a line that is not the protocol            | never runs               | refused `cancelled`      | runs to its outcome                                                              | 65       |
+| sends a line that is not the protocol            | lines after it: not read | refused `cancelled`      | runs to its outcome                                                              | 65       |
 | (server bug: uncaught exception)                 | answered `shutting_down` | refused `cancelled`      | runs to its outcome                                                              | 70       |
 | SIGKILLs the server                              |                          |                          | the provider finishes alone; the stack is owned until it exits, then `in_doubt`  | (killed) |
 
@@ -421,7 +442,9 @@ reports are one thing.
   against it, strictly.
 - **A keyword profile small enough to implement anywhere.** `type`, `properties`, `required`,
   `additionalProperties`, `items`, `const`, `enum`, `oneOf`, `$ref`, `pattern`, `minLength`,
-  `maxLength`, `minimum`, `maximum`. No `allOf`, `anyOf`, `if`, `not` or `format`. A validator
+  `maxLength`, `minimum`, `maximum`. No `allOf`, `anyOf`, `if`, `not` or `format`. Lengths
+  the contract reports about text (`...Units`) are UTF-16 code units, the unit previews are
+  cut in, and are sizes to show and compare, never offsets. A validator
   for it is about 350 lines (`packages/core/src/contract/validate.ts`); a linter
   (`lint.ts`) holds the file to the profile, and each rule exists for a reason another
   language would otherwise trip on:
@@ -445,7 +468,8 @@ reports are one thing.
   method), `documents` (the definition each `ae <verb> --json` prints), `ops` (action id,
   mutating or not, and the kind of `data` per op), `roots`, and the rules above as prose. The
   `ops` table is checked against `OP_TABLE` in `actions.ts`, the one place the code decides
-  what an op is.
+  what an op is. A row of an op nothing implements carries `"stability": "experimental"`,
+  like its definition, and is as unpromised: `diff` is not frozen at "returns no data".
 - **Identity.** `ae schema` prints the file; `ae schema --digest` prints
   `sha256:<hex of the file>`; `ae schema --revision` prints its revision. `hello.contract`
   carries `{id, revision, digest}`, so a client pins the digest it was written against and
@@ -459,7 +483,11 @@ reports are one thing.
   document or op, a reworded description, a new rule. Not allowed: removing or renaming
   anything; changing a type, const, closed enum, closed union, bound, length, pattern,
   discriminator or unknown-value reading; making a property required or no longer required;
-  opening or closing an object. Constraints are frozen in both directions on purpose:
+  opening or closing an object. The gate is an allow-list: it compares every key of every
+  node, so a keyword it has no rule for (`minItems`, `format`, `allOf`) is a change and not
+  a blind spot. A file that differs at all from a frozen one must carry a higher revision,
+  which is what keeps "one revision, one digest" true for a reworded description too.
+  Constraints are frozen in both directions on purpose:
   loosening one breaks the peer that validates, tightening one breaks the peer that writes,
   and which is which depends on whether the shape sits in a request or a response. A rule
   that needs no such bookkeeping is one nobody gets wrong.
@@ -467,15 +495,26 @@ reports are one thing.
 experimental` (17 of 120: the session ops, slots, non-root lineage, the approval phase, the
   send receipt) is a shape no code produces yet. It may change freely, may not vanish, and
   is frozen from the revision that drops the mark. `unstable` (`Diagnostics`) is the same
-  for good. The coverage gate below is what keeps the mark honest.
-- **A ref round-trips verbatim.** A client sends back exactly the `ActionRef` an action
-  carried, adding only `confirmToken`. It never rebuilds one from parts it understood, so a
-  server can add to a ref without breaking any client.
+  for good. The coverage gate below is what keeps the mark honest. One thing about an
+  experimental member of a stable union is frozen all the same: it stays an object with the
+  discriminator value it had, or it would start matching as one of its stable siblings.
+- **A ref a server issued goes back verbatim.** A client sends back exactly the `ActionRef`
+  an action carried, adding only `confirmToken`. It never rebuilds one from parts it
+  understood, and it never runs the tolerant reader over one: a ref with what a newer server
+  added taken off is a different request, and the strict server would accept it and act on
+  the default. `ActionRef` is marked `x-agentic-verbatim`, and both readers (TypeScript and
+  Python) leave such a value whole.
+- **A client may write a ref for a stack it names itself.** No server issues refs for the
+  infra ops yet, so the contract says what one is: `target` and `op` are the whole of it,
+  and a mutating op also carries the `stateVersion` the client last read. Without it the op
+  is refused `stale_state`: saying nothing is not saying "latest". `actionId`, `subject` and
+  `argsHash` are display fields of a server-issued ref and optional.
 - **The tolerant reader is a function, not advice.** `readContract(def, value)`
   (`contract/read.ts`) is what "responses are open" means: it drops properties the schema
   does not name, reads an unknown value of an open enum as its `x-agentic-unknown`, and cuts
   a union member with an unknown discriminator down to its discriminator. What comes out is
-  a value this build fully knows, safe to switch on exhaustively.
+  a value this build fully knows, safe to switch on exhaustively, except inside a verbatim
+  value, which it does not touch.
 
 **The kit (`contract/`, slice 3c).** What somebody writing a client in another language is
 handed, and nothing in it depends on the TypeScript (`contract/README.md` is its front door):
@@ -964,14 +1003,15 @@ export type ActionSubject =
   | { kind: 'stack'; uri: StackUri }; // `infra://stack/<id>`
 
 // Wire-safe invocation reference. Nothing in it is trusted beyond naming what the caller
-// wants (C2). It round-trips verbatim: a caller adds `confirmToken` and nothing else.
+// wants (C2). One a server issued round-trips verbatim: a caller adds `confirmToken` and
+// nothing else. `target` and `op` are the whole of one a caller writes itself.
 export interface ActionRef {
-  actionId: ActionId;
-  subject: ActionSubject;
+  actionId?: ActionId; // display; when present it must be the op's action
+  subject?: ActionSubject; // display
   target: InvokeTarget;
   op: Op;
-  stateVersion: number; // version of the target's authority-owned state (ledger seq for a stack)
-  argsHash: string; // display tag only; the authority never compares it
+  stateVersion?: number; // the target's state the caller saw; a mutating op is refused without it
+  argsHash?: string; // display tag only; the authority never compares it
   confirmToken?: string; // server-issued, single-use
 }
 
@@ -1150,12 +1190,12 @@ Agents MUST NOT mutate infrastructure imperatively. Every infrastructure change�
 enablement, datasets, DNS records, `launchd` services, and listening ports—goes through declarative
 desired-state specs with first-class **plan, apply, revert, and drift** operations:
 
-| ActionId          | `Op`                 | Safety (`safetyOf`)                                                  | Contract & Guardrail                                                                                                                                                                                                                                                       |
-| :---------------- | :------------------- | :------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **`infraPlan`**   | `op: 'infra_plan'`   | `readOnly: true`, `idempotent: true`, `sideEffect: 'process_exec'`   | Diffs declarative desired spec against observed live state. Emits `InfraPlanArtifact` (`provider`, `stack`, `specPath`, `planHash`, `stateVersion`, `summary: { add, change, destroy }`, `changes`, `reversible`, `irreversible`).                                         |
-| **`infraApply`**  | `op: 'infra_apply'`  | `readOnly: false`, `destructive: true`, `requiresConfirmation: true` | **Fail-closed:** `ActionRef` binds exact `planHash` + `stateVersion` (plus server-issued one-time `confirmToken`). If live state or the spec changed since planning, `@agentic-sdk/node` refuses with `plan_drifted` / `stale_state` rather than applying a surprise diff. |
-| **`infraRevert`** | `op: 'infra_revert'` | `readOnly: false`, `destructive: true`, `requiresConfirmation: true` | First-class undo: converge live state to the spec of ledger revision N. Step 1 restores that spec and returns the plan plus a `confirmToken`; step 2 applies it through the same gates as `infraApply`. A revert is itself a new forward revision.                         |
-| **`infraDrift`**  | `op: 'infra_drift'`  | `readOnly: true`, `idempotent: true`                                 | Compares declared desired spec against live observed state and surfaces out-of-band or imperative drift before the next plan/apply.                                                                                                                                        |
+| ActionId          | `Op`                 | Safety (`safetyOf`)                                                  | Contract & Guardrail                                                                                                                                                                                                                                                                                |
+| :---------------- | :------------------- | :------------------------------------------------------------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **`infraPlan`**   | `op: 'infra_plan'`   | `readOnly: true`, `idempotent: true`, `sideEffect: 'process_exec'`   | Diffs declarative desired spec against observed live state. Emits `InfraPlanArtifact` (`provider`, `stack`, `specPath`, `planHash`, `stateVersion`, `summary: { add, change, destroy }`, `changes`, `reversible`, `irreversible`).                                                                  |
+| **`infraApply`**  | `op: 'infra_apply'`  | `readOnly: false`, `destructive: true`, `requiresConfirmation: true` | **Fail-closed:** `ActionRef` binds exact `planHash` + `stateVersion` (plus server-issued one-time `confirmToken`). If live state or the spec changed since planning, `@agentic-sdk/node` refuses with `plan_drifted` / `stale_state` rather than applying a surprise diff.                          |
+| **`infraRevert`** | `op: 'infra_revert'` | `readOnly: false`, `destructive: true`, `requiresConfirmation: true` | First-class undo: converge live state to the spec of ledger revision N. Step 1 plans that spec and returns the plan plus a `confirmToken`, leaving the working spec as it was; step 2 restores it and applies it through the same gates as `infraApply`. A revert is itself a new forward revision. |
+| **`infraDrift`**  | `op: 'infra_drift'`  | `readOnly: true`, `idempotent: true`                                 | Compares declared desired spec against live observed state and surfaces out-of-band or imperative drift before the next plan/apply.                                                                                                                                                                 |
 
 #### 3.6.1 The Authority Gate Pipeline (as built, slices 1 and 2)
 
@@ -1237,12 +1277,16 @@ specDigest, changes[{address, fingerprint}]}`. Both halves are needed. The spec 
   human was present; that is the surface's job. There is no `--yes` and no `-auto-approve`.
 - **Revert means "converge to the spec of revision N", not "undo apply N+1":** out-of-band
   changes make an inverse delta unknowable. The spec of every revision is snapshotted
-  (content-addressed) into the intent before the apply runs. Step 1 writes revision N's files
-  back into the spec root, refusing `spec_dirty` unless some revision already holds the working
-  spec. The authority never makes a git commit: the restored spec shows up as a working-tree
-  diff for its owner to commit. A declined revert is backed out by reverting to the head
-  revision. There is no spec before revision 1, so `targetRevision: 0` is `unsupported`;
-  destroy is a separate future op.
+  (content-addressed) into the intent before the apply runs. A revert writes revision N's
+  files back into the spec root to plan from them, refusing `spec_dirty` unless some revision
+  already holds the working spec, and the files stay only if the revert goes on to claim a
+  sequence. Every other ending puts the working spec back as it was: the request for
+  confirmation of step 1, `plan_drifted`, a cancel, a provider that throws. A refusal
+  therefore changes nothing, which is what the contract says a refusal is, and a declined
+  revert needs no backing out. The authority never makes a git commit: after a confirmed
+  revert the restored spec shows up as a working-tree diff for its owner to commit. There is
+  no spec before revision 1, so `targetRevision: 0` is `unsupported`; destroy is a separate
+  future op.
 - **`reversible`** is spec-reversible only: a prior revision exists and no change deletes or
   replaces. It is a warning on the confirmation, with the offending addresses in
   `irreversible`; it says nothing about data a deleted resource held.
@@ -1265,7 +1309,9 @@ specDigest, changes[{address, fingerprint}]}`. Both halves are needed. The spec 
 
 Known limits: liveness is judged on one host, so a state dir shared between machines (NFS, a
 synced folder) is not supported; an interrupt asks once and then waits, so a provider that
-ignores SIGINT holds the stack `in_progress` until someone ends it by hand; files a spec reads
+ignores SIGINT holds the stack `in_progress` until someone ends it by hand; a server killed
+between a revert's restore and its plan leaves revision N's spec in the working tree (a spec
+some revision holds, so nothing is lost and `ae infra drift` says `pending`); files a spec reads
 through `file()`/`templatefile()` are outside the spec digest (their effect still shows in the
 change fingerprints) and outside revert snapshots; a restored `.terraform.lock.hcl` that pins
 different provider versions needs a fresh `ae infra init`; `cockpit-svc` has no provider yet
@@ -1287,17 +1333,17 @@ explicitly detects imperative infrastructure mutations and marks them `destructi
 do, so a transcript that shows an agent using the lifecycle reads differently from one that
 shows it going around:
 
-| Command                                                  | Risk          | Why                                                             |
-| -------------------------------------------------------- | ------------- | --------------------------------------------------------------- |
-| `ae infra plan`, `drift`, `log`, `help`                  | `read`        | No infrastructure changes; `OP_TABLE` calls these read-only     |
-| `ae infra init`                                          | `mutating`    | Registers a stack; the provider fetches plugins                 |
-| `ae infra apply` or `revert` without `--confirm`         | `mutating`    | Mints a token; a revert also puts a revision's spec in the tree |
-| `ae infra apply` or `revert` with `--confirm`            | `destructive` | Changes live state; reason `gated_infra_mutation`               |
-| `ae sessions`, `commands`, `explain`, `doctor`, `schema` | `read`        |                                                                 |
-| `ae copy-cmd`, `copy-out`                                | `mutating`    | Writes the clipboard; `read` with `--stdout`                    |
-| `ae serve` without `--allow`                             | `read`        | The server refuses every mutating op                            |
-| `ae serve --allow ...`                                   | `unknown`     | What it runs depends on lines the command text does not show    |
-| any other `ae` verb                                      | `unknown`     | The table does not know it                                      |
+| Command                                                  | Risk          | Why                                                          |
+| -------------------------------------------------------- | ------------- | ------------------------------------------------------------ |
+| `ae infra plan`, `drift`, `log`, `help`                  | `read`        | No infrastructure changes; `OP_TABLE` calls these read-only  |
+| `ae infra init`                                          | `mutating`    | Registers a stack; the provider fetches plugins              |
+| `ae infra apply` or `revert` without `--confirm`         | `mutating`    | Plans and mints a token: it arms the next command, no more   |
+| `ae infra apply` or `revert` with `--confirm`            | `destructive` | Changes live state; reason `gated_infra_mutation`            |
+| `ae sessions`, `commands`, `explain`, `doctor`, `schema` | `read`        |                                                              |
+| `ae copy-cmd`, `copy-out`                                | `mutating`    | Writes the clipboard; `read` with `--stdout`                 |
+| `ae serve` without `--allow`                             | `read`        | The server refuses every mutating op                         |
+| `ae serve --allow ...`                                   | `unknown`     | What it runs depends on lines the command text does not show |
+| any other `ae` verb                                      | `unknown`     | The table does not know it                                   |
 
 A confirmed apply is `destructive`, the same level as `terraform apply -auto-approve`, because
 it can delete resources and the token proves what was confirmed, not who confirmed it. The
@@ -1727,8 +1773,47 @@ its gate lets through (§3.6), the infra rows are held to `OP_TABLE` by a test, 
 `RiskReason` gained `gated_infra_mutation` before revision 1 froze. `sleep` and `wait` are
 reads: the fixture's unanswered `sleep 600` had been `unknown`.
 
-Next: a `cockpit-svc` provider behind the same `InfraProvider` seam, which needs a read-only
-plan verb in `cockpit-svc` first.
+**The freeze, re-cut (2026-11-29, branch `slice-3`).** Revision 1 was a candidate until
+somebody outside the build had read it. A Logos red-team of the schema, the wire section and
+`compat.ts` came back with twelve findings, and all twelve changed something:
+
+1. No server issues a ref for the infra ops, so "a ref round-trips verbatim" described
+   nothing a client could do. `target` and `op` are now the whole of a ref, the display
+   fields are optional, and the rule says what a client-written ref is.
+2. The tolerant reader would have stripped what a newer server adds to a ref. `ActionRef` is
+   `x-agentic-verbatim`; both readers leave it whole, and a golden vector holds them to it.
+3. The gate was a deny-list of thirteen keywords. It is an allow-list over every key, it
+   freezes the discriminator of an experimental member of a stable union, and it requires a
+   new revision for any difference.
+4. A revert's first step rewrote the working spec and then answered `refused`. The fix is in
+   the authority, not the schema: the spec is put back unless a sequence is claimed.
+5. Selectors and session rows assumed one harness. A session can be named by uri, the
+   precedence of index, id and prefix is stated, `sessionId` is `nativeId` everywhere, and a
+   row from a harness with no transcript file has nulls where it has no file.
+6. `phase` read as "may I retry", a `done` could carry a `failed` receipt status, and the
+   confirm flow branched on an open enum. Each now has a rule that reads one way.
+7. Rows of `x-agentic.ops` froze experimental ops (`diff` at "returns no data"). They carry
+   the mark and are skipped.
+8. `ConfirmToken` admits a structured token, `exitCode` an unsigned 32-bit status, and
+   `output.stream` is an open list (a request is strict either way).
+9. `Response` and `ActionAvailability` are closed unions, and two rules leave doors for
+   server-initiated lines and a second schema on one connection.
+10. The revision is policed (finding 3), and the kit README says how to read digest and
+    revision together.
+11. "Accepted" is gone from the rules: which requests are answered, when an `id: null` line
+    is written, and how ids compare are each stated.
+12. A `BlobHandle` says how it is read, its `part` has no misleading fallback, and every
+    `...Units` field is defined as UTF-16 code units and never an offset.
+
+The Python client, written from the schema alone, failed on exactly one thing after the
+re-cut, the verbatim vector, and passed once its reader learned the mark. Transcripts now
+send refs as a client writes them (`target`, `op`, `stateVersion`), name a session by uri,
+and show an apply with no `stateVersion` refused on real Terraform.
+
+Next: server-issued refs for the infra ops (`actions` on a plan and on `infra.status`, from
+`resolveInfraActions`), which is what lets a greased server refuse a ref that came back
+rebuilt; then a `cockpit-svc` provider behind the same `InfraProvider` seam, which needs a
+read-only plan verb in `cockpit-svc` first.
 
 1. Ship `core/fold/codex.ts` + `node/codex/{adapter,owner}.ts` (`ordinal === 0`, dual-stream
    `call_id` dedupe, observational `lsof`/IPC probe).

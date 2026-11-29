@@ -497,13 +497,28 @@ test('revert converges to an earlier revision in two confirmed steps and is a ne
 
   writeSpec(world.specRoot, { 'a.txt': '2', 'b.txt': 'new' });
 
-  // Step 1: the spec goes back to revision 1's bytes, a plan comes back, nothing is applied.
+  const working = readFileSync(join(world.specRoot, 'spec.json'));
+
+  // Step 1: a plan of revision 1's spec comes back and nothing changed, the working spec
+  // included. A refusal that left the spec rewritten would not be a refusal.
   const asked = await world.authority.execute(
     makeRef({ op: 'infra_revert', targetRevision: 1 }, 2)
   );
 
   assert.equal(asked.reason, 'needs_confirmation');
-  assert.deepEqual(readFileSync(join(world.specRoot, 'spec.json')), revisionOne);
+  assert.deepEqual(readFileSync(join(world.specRoot, 'spec.json')), working);
+
+  // The same holds for every other way a revert ends before it claims a sequence: here the
+  // plan it names is not the plan there is.
+  const drifted = await world.authority.execute(
+    makeRef(
+      { op: 'infra_revert', targetRevision: 1, inversePlanHash: `hmac-sha256:${'0'.repeat(64)}` },
+      2
+    )
+  );
+
+  assert.equal(drifted.reason, 'plan_drifted');
+  assert.deepEqual(readFileSync(join(world.specRoot, 'spec.json')), working);
   assert.deepEqual(asked.data.summary, { add: 0, change: 1, destroy: 1 });
 
   // The revert plan deletes b.txt, and says so instead of calling itself reversible.
@@ -512,8 +527,11 @@ test('revert converges to an earlier revision in two confirmed steps and is a ne
   assert.deepEqual(readLive(world.liveDir), { 'a.txt': '2', 'b.txt': 'new' });
   assert.equal(applyCount(world.metaDir), 2);
 
-  // The spec now equals revision 1, so a plain apply of it has the same plan hash. A token
-  // minted for that apply must not confirm the revert: the binding includes the op kind.
+  // With revision 1's bytes put in the spec by hand, a plain apply of it has the same plan
+  // hash. A token minted for that apply must not confirm the revert: the binding includes
+  // the op kind.
+  writeFileSync(join(world.specRoot, 'spec.json'), revisionOne);
+
   const applyAsked = await world.authority.execute(
     makeRef({ op: 'infra_apply', planHash: asked.data.planHash }, 2)
   );
@@ -531,6 +549,8 @@ test('revert converges to an earlier revision in two confirmed steps and is a ne
   assert.equal(crossed.reason, 'needs_confirmation');
   assert.deepEqual(readLive(world.liveDir), { 'a.txt': '2', 'b.txt': 'new' });
   assert.equal(applyCount(world.metaDir), 2);
+
+  writeFileSync(join(world.specRoot, 'spec.json'), working);
 
   // Step 2: the same path as an apply, bound to the plan step 1 returned.
   const revertOp = {

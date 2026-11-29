@@ -140,18 +140,24 @@ export type ActionSubject =
  * A ref round-trips verbatim: a caller sends back exactly the object a descriptor carried,
  * adding only `confirmToken`. It never rebuilds one from parts it understood.
  */
+/**
+ * `target` and `op` are the whole of a ref. A descriptor's ref carries the rest for display;
+ * a caller that names a stack itself may leave it out.
+ */
 export interface ActionRef {
-  readonly actionId: ActionId;
-  readonly subject: ActionSubject;
+  /** For display. When present it must be the action the op belongs to. */
+  readonly actionId?: ActionId;
+  /** For display. No gate reads it. */
+  readonly subject?: ActionSubject;
   readonly target: InvokeTarget;
   readonly op: Op;
   /**
    * Version of the target's authority-owned state the caller saw: the fold version for a
-   * session, the ledger sequence for a stack.
+   * session, the ledger sequence for a stack. A mutating op is refused without it.
    */
-  readonly stateVersion: number;
+  readonly stateVersion?: number;
   /** Display tag for deduping buttons. The authority never compares it. */
-  readonly argsHash: string;
+  readonly argsHash?: string;
   /** Server-issued, single-use. Proves that what was confirmed is what runs. */
   readonly confirmToken?: string;
 }

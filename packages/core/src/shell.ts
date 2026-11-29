@@ -1236,7 +1236,7 @@ function riskOfAeInfra(args: readonly string[], reasons: Set<RiskReason>): Comma
     return 'unknown';
   }
 
-  // Unconfirmed, an apply mints a token and a revert also rewrites the working spec.
+  // Unconfirmed, either one plans and mints a token: it arms the next command, no more.
   if (!hasFlag(rest, '--confirm')) {
     return 'mutating';
   }

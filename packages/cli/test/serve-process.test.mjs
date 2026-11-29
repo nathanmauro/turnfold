@@ -435,7 +435,7 @@ test('the real ae binary: usage errors, a piped batch, and reads from a transcri
     [1, 2, 3, 4, 5]
   );
   assert.deepEqual(batch.lines[0].result.allow, []);
-  assert.equal(batch.lines[1].result.sessions[0].sessionId, sid);
+  assert.equal(batch.lines[1].result.sessions[0].nativeId, sid);
   assert.equal(batch.lines[2].result.commands[0].command.label, 'ls -la');
   assert.equal(batch.lines[3].error.code, 'not_found');
 

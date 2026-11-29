@@ -14,20 +14,27 @@
       "An integer states its minimum and maximum. All are within the IEEE 754 safe range.",
       "String lengths count Unicode code points. Patterns are anchored and use only literals, classes, groups, alternation and counted repeats.",
       "x-agentic-known lists the values of an open enum; x-agentic-unknown is the known value to read an unknown one as, or null to carry it as an opaque string.",
+      "x-agentic-verbatim marks a value that is sent back. A reader keeps it exactly as it arrived, unknown properties and all, and never applies the rules for responses inside it.",
       "enum is used only where the list can never grow, and x-agentic-closed says why. A oneOf that carries x-agentic-closed can never gain a member, and a member it lacks is invalid for every reader.",
-      "x-agentic-stability: experimental marks a shape no server implements yet; unstable marks one whose contents are not promised."
+      "x-agentic-stability: experimental marks a shape no server implements yet; unstable marks one whose contents are not promised.",
+      "A property named ...Units counts UTF-16 code units of the text it measures, the unit previews are cut in. It is a size to show and compare, never an offset into anything."
     ],
     "rules": [
       "Requests are closed all the way down. A server validates them strictly: an unknown property, an unknown enum value or an unknown union member anywhere in a request is bad_params.",
-      "Responses are open. A client ignores properties it does not know, reads an unknown open-enum value as its x-agentic-unknown, and treats a union member with an unknown discriminator as one it cannot act on.",
-      "Every accepted request gets exactly one response line carrying its id.",
-      "A response with id null is the last line the server writes. Every request it started was answered before it; a request with no answer never ran.",
+      "Responses are open. A client ignores properties it does not know, reads an unknown open-enum value as its x-agentic-unknown, and treats a union member with an unknown discriminator as one it cannot act on. It does none of that inside a value marked x-agentic-verbatim.",
+      "Every request line the server reads that has a usable id gets exactly one response line carrying that id: a result or an error. Ids are compared as JSON values, so 7 and 7.0 are one id and 7 and \"7\" are two.",
+      "A response with id null is the last line the server writes. It writes one only when it ends the connection over a line it cannot attribute to a request. Every request before that line was answered first, and nothing after that line was read, so a request with no answer by then never ran.",
+      "A server that ends for any other reason (end of input, a signal) writes no id null line and answers every request it read. Output that ends with a request unanswered and no id null line means the server was killed: nothing is known about that request.",
       "ok false is transport only. A refusal or a failed apply is a result and arrives with ok true; branch on its outcome.",
-      "error.phase and result.outcome are the classifications. error.code and reason explain them and may gain values.",
-      "A receipt is present exactly when something was claimed.",
-      "An ActionRef round-trips verbatim: send back the object an action carried, adding only confirmToken.",
+      "error.phase and result.outcome are the classifications, and both are closed. error.code and reason explain them and may gain values. phase says whether the request started, not whether to send it again: shutting_down is rejected and would succeed on another server, not_found is failed and will fail again.",
+      "outcome says what happened. A receipt status explains it and never overrides it.",
+      "A refusal that carries confirmToken is a question: send the same ref again with the token to go ahead. The token being there is the signal, whatever the reason says.",
+      "In a result, a receipt is present exactly when something was claimed. An error with phase failed carries no receipt and can follow a claim: a mutating execute sent with stateVersion n claims sequence n + 1, so that is the sequence to look for in infra.status.",
+      "An ActionRef a server issued goes back verbatim: the object an action carried, with confirmToken added and nothing else touched. A client may also write a ref for a target it names itself: target and op are the whole of it, and a mutating op also carries the stateVersion the client last read.",
       "A document printed by ae <verb> --json is the result of the matching method with \"schema\": \"agentic/1\" added (x-agentic.documents).",
-      "No name in this contract starts with x-grease-, and none ever will. A server run with grease adds properties with such names to every response object, so a client that is not tolerant fails at once; it accepts back the ones inside a ref and nothing else."
+      "No name in this contract starts with x-grease-, and none ever will. A server run with grease adds properties with such names to every response object, so a client that is not tolerant fails at once. It accepts them back inside a ref and nowhere else.",
+      "A line without ok is not a response. A server writes one only on a connection whose client asked for it, by a means a later revision defines; a client that never asks never reads one.",
+      "A connection speaks agentic/1 unless its hello names another schema that the server speaks. Every line a server writes on an agentic/1 connection carries \"schema\": \"agentic/1\"."
     ],
     "methods": {
       "hello": {
@@ -83,32 +90,38 @@
       "send": {
         "actionId": "send",
         "mutating": true,
-        "data": null
+        "data": null,
+        "stability": "experimental"
       },
       "interrupt": {
         "actionId": "interrupt",
         "mutating": true,
-        "data": null
+        "data": null,
+        "stability": "experimental"
       },
       "approve": {
         "actionId": "approve",
         "mutating": true,
-        "data": null
+        "data": null,
+        "stability": "experimental"
       },
       "resume": {
         "actionId": "resume",
         "mutating": true,
-        "data": null
+        "data": null,
+        "stability": "experimental"
       },
       "fork": {
         "actionId": "fork",
         "mutating": true,
-        "data": null
+        "data": null,
+        "stability": "experimental"
       },
       "diff": {
         "actionId": "diff",
         "mutating": false,
-        "data": null
+        "data": null,
+        "stability": "experimental"
       },
       "infra_plan": {
         "actionId": "infraPlan",
@@ -173,7 +186,7 @@
     },
     "SessionUri": {
       "type": "string",
-      "description": "Names one agent session, optionally a subagent of it and an item or turn in it: agent://<harness>/<nativeId>[/sub/<agentId>][#item=<id>|#turn=<id>].",
+      "description": "Names one agent session, optionally a subagent of it and an item or turn in it: agent://<harness>/<nativeId>[/sub/<agentId>][#item=<id>|#turn=<id>]. The id segment is the server's own encoding of the harness's id: compare a uri or send it back, never build one from a nativeId.",
       "pattern": "^agent://[a-z][a-z0-9-]{0,31}/[A-Za-z0-9][A-Za-z0-9._-]{0,127}(/sub/[A-Za-z0-9][A-Za-z0-9._-]{0,127})?(#(item|turn)=[A-Za-z0-9][A-Za-z0-9._:#-]{0,160})?$",
       "x-agentic-brand": "SessionUri"
     },
@@ -205,17 +218,17 @@
     "ConfirmToken": {
       "type": "string",
       "description": "Issued by the authority with a needs_confirmation refusal. Single use, and bound to exactly the plan that was shown.",
-      "pattern": "^[A-Za-z0-9_-]{16,128}$",
+      "pattern": "^[A-Za-z0-9._~-]{16,1024}$",
       "x-agentic-brand": "ConfirmToken"
     },
     "SessionSelector": {
       "type": "string",
-      "description": "A session id, or a prefix of one that matches a single session. Never a path.",
-      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+      "description": "Names one session: a SessionUri without a subagent or a fragment, a session id, or a prefix of an id. Tried in that order. A uri or a full id matches exactly; a prefix must match a single session, and one that matches several is not_found. Never a path.",
+      "pattern": "^(agent://[a-z][a-z0-9-]{0,31}/)?[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
     },
     "CommandSelector": {
       "type": "string",
-      "description": "A one-based index among the session's active commands, a command id, or a prefix of an id that matches a single command.",
+      "description": "A one-based index among the session's commands, a command id, or a prefix of an id. Tried in that order. Text that is all digits is an index and nothing else; a full id matches exactly; a prefix must match a single command, and one that matches several is not_found.",
       "minLength": 1,
       "maxLength": 1024
     },
@@ -237,7 +250,7 @@
     },
     "BlobHandle": {
       "type": "object",
-      "description": "Stands for content the server holds, such as a command's full output. It never carries a path or an offset.",
+      "description": "Stands for content the server holds, such as a command's full output. It never carries a path or an offset. It is read with output: itemId is the command and part is the stream. A part that output has no stream for cannot be read in this revision.",
       "properties": {
         "sessionUri": {
           "$ref": "#/$defs/SessionUri"
@@ -248,7 +261,7 @@
         "part": {
           "type": "string",
           "x-agentic-known": ["stdout", "stderr", "merged", "raw", "diff", "image"],
-          "x-agentic-unknown": "merged"
+          "x-agentic-unknown": null
         }
       },
       "required": ["sessionUri", "itemId", "part"]
@@ -501,8 +514,12 @@
         "uri": {
           "$ref": "#/$defs/SessionUri"
         },
-        "sessionId": {
-          "type": "string"
+        "harness": {
+          "$ref": "#/$defs/Harness"
+        },
+        "nativeId": {
+          "type": "string",
+          "description": "The id the harness itself uses for the session."
         },
         "title": {
           "$ref": "#/$defs/SessionTitle"
@@ -514,7 +531,8 @@
           "type": "string"
         },
         "projectSlug": {
-          "type": "string"
+          "type": ["string", "null"],
+          "description": "The project the harness files the session under. null when the harness has no such grouping."
         },
         "lastActivityAtMs": {
           "type": ["integer", "null"],
@@ -522,18 +540,20 @@
           "maximum": 9007199254740991
         },
         "sizeBytes": {
-          "type": "integer",
+          "type": ["integer", "null"],
+          "description": "Size of the transcript file. null when the harness keeps none.",
           "minimum": 0,
           "maximum": 9007199254740991
         },
         "sourcePath": {
-          "type": "string",
-          "description": "Where the transcript is on the server's disk. Display only: no request takes a path."
+          "type": ["string", "null"],
+          "description": "Where the transcript is on the server's disk, or null when the harness keeps none. Display only: no request takes a path."
         }
       },
       "required": [
         "uri",
-        "sessionId",
+        "harness",
+        "nativeId",
         "title",
         "cwd",
         "projectSlug",
@@ -584,7 +604,7 @@
         "exitCode": {
           "type": ["integer", "null"],
           "minimum": -2147483648,
-          "maximum": 2147483647
+          "maximum": 4294967295
         },
         "exitEvidence": {
           "type": "string",
@@ -813,7 +833,7 @@
         "exitCode": {
           "type": ["integer", "null"],
           "minimum": -2147483648,
-          "maximum": 2147483647
+          "maximum": 4294967295
         },
         "note": {
           "type": "string"
@@ -1117,7 +1137,7 @@
     },
     "OpInfraRevert": {
       "type": "object",
-      "description": "Converge a stack to the spec of an earlier revision. Two steps: the first restores that spec and returns its plan, the second carries the plan's hash and applies it.",
+      "description": "Converge a stack to the spec of an earlier revision. Two steps, like an apply: the first plans that spec and is refused needs_confirmation with the plan and a token, leaving the working spec as it was; the second carries the plan's hash and the token, puts that spec in the working tree and applies it.",
       "properties": {
         "op": {
           "type": "string",
@@ -1310,13 +1330,15 @@
     },
     "ActionRef": {
       "type": "object",
-      "description": "Everything needed to ask the authority to run one op. It round-trips verbatim: send back exactly the object an action carried, adding only confirmToken. The authority trusts none of it beyond what it names.",
+      "description": "Everything needed to ask the authority to run one op. One that a server issued goes back verbatim, with only confirmToken added. A client may write one itself from target and op. The authority trusts none of it beyond what it names.",
       "properties": {
         "actionId": {
-          "$ref": "#/$defs/ActionId"
+          "$ref": "#/$defs/ActionId",
+          "description": "Which action this is, for display. When present it is the one x-agentic.ops names for the op."
         },
         "subject": {
-          "$ref": "#/$defs/ActionSubject"
+          "$ref": "#/$defs/ActionSubject",
+          "description": "What the action is about, for display."
         },
         "target": {
           "$ref": "#/$defs/InvokeTarget"
@@ -1326,7 +1348,7 @@
         },
         "stateVersion": {
           "type": "integer",
-          "description": "The version of the target's state the caller saw: for a stack, the stateVersion of the plan or status it read.",
+          "description": "The version of the target's state the caller saw: for a stack, the stateVersion of the plan or status it read. A mutating op without it, or with an old one, is refused stale_state. A read ignores it.",
           "minimum": 0,
           "maximum": 9007199254740991
         },
@@ -1339,7 +1361,8 @@
           "$ref": "#/$defs/ConfirmToken"
         }
       },
-      "required": ["actionId", "subject", "target", "op", "stateVersion", "argsHash"]
+      "required": ["target", "op"],
+      "x-agentic-verbatim": true
     },
     "EffectCopy": {
       "type": "object",
@@ -1502,7 +1525,8 @@
           "$ref": "#/$defs/Unavailable"
         }
       ],
-      "x-agentic-discriminator": "ok"
+      "x-agentic-discriminator": "ok",
+      "x-agentic-closed": "An action can be offered or it cannot. Anything more to say about either is a new property of that member."
     },
     "ActionDescriptor": {
       "type": "object",
@@ -1730,9 +1754,9 @@
         },
         "status": {
           "type": "string",
-          "description": "What the ledger recorded for the sequence.",
+          "description": "What the ledger recorded for the sequence. It explains the outcome it arrives under and never overrides it.",
           "x-agentic-known": ["applied", "failed"],
-          "x-agentic-unknown": "failed"
+          "x-agentic-unknown": null
         }
       },
       "required": ["kind", "stack", "seq", "op", "planHash", "status"]
@@ -1786,7 +1810,7 @@
         },
         "confirmToken": {
           "$ref": "#/$defs/ConfirmToken",
-          "description": "Present with needs_confirmation: send the same ref again with this token to go ahead."
+          "description": "Present exactly when the refusal is a question: send the same ref again with this token to go ahead."
         },
         "data": {
           "$ref": "#/$defs/ExecuteData",
@@ -1935,7 +1959,7 @@
         },
         "stateVersion": {
           "type": "integer",
-          "description": "Sequence of the latest intent: the value a mutating ref must carry as stateVersion.",
+          "description": "Sequence of the latest intent: the value a mutating ref must carry as stateVersion. A mutating execute that carries n and claims anything claims sequence n + 1.",
           "minimum": 0,
           "maximum": 9007199254740991
         },
@@ -2040,8 +2064,9 @@
         },
         "stream": {
           "type": "string",
-          "enum": ["merged", "stdout", "stderr"],
-          "x-agentic-closed": "A request names one of the streams this revision can read. A new stream would be a new value a server must be asked for, which is an additive change to requests."
+          "description": "Which stream to read: merged when absent. Like every value in a request, one the server does not know is bad_params.",
+          "x-agentic-known": ["merged", "stdout", "stderr"],
+          "x-agentic-unknown": null
         },
         "raw": {
           "type": "boolean",
@@ -2301,8 +2326,9 @@
           "type": "string",
           "description": "Where the transcript is on the server's disk. Display only."
         },
-        "sessionId": {
-          "type": "string"
+        "nativeId": {
+          "type": "string",
+          "description": "The id the harness itself uses for the session."
         },
         "sizeBytes": {
           "type": "integer",
@@ -2316,7 +2342,7 @@
           "$ref": "#/$defs/Diagnostics"
         }
       },
-      "required": ["path", "sessionId", "sizeBytes", "conservationOk", "diagnostics"]
+      "required": ["path", "nativeId", "sizeBytes", "conservationOk", "diagnostics"]
     },
     "DoctorResult": {
       "type": "object",
@@ -2398,7 +2424,7 @@
         },
         "phase": {
           "type": "string",
-          "description": "rejected: the server did not start the request; nothing was read, run or changed. failed: the server started it and could not answer. A read changed nothing; an execute of a mutating op may have claimed a ledger sequence, so read infra.status before sending it again.",
+          "description": "rejected: the server did not start the request; nothing was read, run or changed. failed: the server started it and could not answer. A read changed nothing; a mutating execute may have claimed a ledger sequence, so read infra.status before sending it again. This says what happened, not whether another try would work.",
           "enum": ["rejected", "failed"],
           "x-agentic-closed": "This is the classification a client acts on when it does not know the code. Either a request started or it did not; a third value would leave old clients unable to decide whether a retry is safe."
         },
@@ -2450,7 +2476,7 @@
       "required": ["schema", "id", "ok", "error"]
     },
     "Response": {
-      "description": "One line from the server. Every accepted request gets exactly one, carrying its id.",
+      "description": "One line from the server. Every request with a usable id gets exactly one, carrying its id.",
       "oneOf": [
         {
           "$ref": "#/$defs/ResponseOk"
@@ -2459,7 +2485,8 @@
           "$ref": "#/$defs/ResponseError"
         }
       ],
-      "x-agentic-discriminator": "ok"
+      "x-agentic-discriminator": "ok",
+      "x-agentic-closed": "ok is true or false and both are taken. A line that carries neither is not a response, so nothing can join this union."
     },
     "HelloRequest": {
       "type": "object",

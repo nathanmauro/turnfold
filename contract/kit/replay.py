@@ -327,6 +327,11 @@ class Contract:
     def _read(self, node, value):
         node = self.resolve(node)
 
+        # A value that is sent back (a ref) is kept whole: taking off what a newer server
+        # put in it would make it a different request.
+        if node.get("x-agentic-verbatim") is True:
+            return value
+
         if "oneOf" in node:
             choice = self.choose(node, value)
 

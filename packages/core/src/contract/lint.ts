@@ -38,6 +38,7 @@ const KEYWORDS = new Set([
   'x-agentic-known',
   'x-agentic-stability',
   'x-agentic-unknown',
+  'x-agentic-verbatim',
 ]);
 
 const TYPES = new Set(['null', 'boolean', 'integer', 'number', 'string', 'array', 'object']);
@@ -267,6 +268,14 @@ class Linter {
     if (stability !== undefined && !STABILITY.has(String(stability))) {
       this.add(`${path}/x-agentic-stability`, 'must be stable, experimental or unstable');
     }
+
+    // Only a whole object can be handed back untouched, and "not verbatim" is said by silence.
+    if (
+      'x-agentic-verbatim' in node &&
+      (node['x-agentic-verbatim'] !== true || baseType(node) !== 'object')
+    ) {
+      this.add(`${path}/x-agentic-verbatim`, 'must be true, on an object');
+    }
   }
 
   private pattern(pattern: unknown, path: string): void {
@@ -449,6 +458,32 @@ class Linter {
     named(meta['roots'], '/x-agentic/roots', []);
 
     this.requestUnion(meta['methods']);
+    this.opsTable(meta['ops']);
+  }
+
+  /**
+   * A row of the ops table is promised exactly when its op is: the freeze skips a row that
+   * says it is experimental, so the row and the `Op` member must say the same.
+   */
+  private opsTable(ops: unknown): void {
+    const union = this.schema.$defs['Op'];
+
+    if (!union || !isNode(ops)) {
+      return;
+    }
+
+    for (const member of (Array.isArray(union['oneOf']) ? union['oneOf'] : []) as SchemaNode[]) {
+      const def = this.schema.$defs[defName(member['$ref']) ?? ''];
+      const tag = (def?.['properties'] as Record<string, SchemaNode> | undefined)?.['op'];
+      const op = String(tag?.['const']);
+      const row = ops[op];
+
+      if (!def || !isNode(row)) {
+        this.add(`/x-agentic/ops/${op}`, 'every member of Op has a row');
+      } else if (row['stability'] !== def['x-agentic-stability']) {
+        this.add(`/x-agentic/ops/${op}/stability`, 'must say what the op definition says');
+      }
+    }
   }
 
   /** The `Request` union and the method table are two views of one list. */
