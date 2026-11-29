@@ -243,7 +243,8 @@ export type RiskReason =
   | 'destructive_command'
   | 'git_config_exec'
   | 'sudo_wrapper'
-  | 'imperative_infra_mutation';
+  | 'imperative_infra_mutation'
+  | 'gated_infra_mutation';
 
 /** A one-line account of a command for a person. Display only: it never feeds a safety decision. */
 export type WhatItIs = {

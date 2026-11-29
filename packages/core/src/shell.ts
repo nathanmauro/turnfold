@@ -192,7 +192,8 @@ export type RiskReason =
   | 'destructive_command'
   | 'git_config_exec'
   | 'sudo_wrapper'
-  | 'imperative_infra_mutation';
+  | 'imperative_infra_mutation'
+  | 'gated_infra_mutation';
 
 export interface CommandRiskAssessment {
   readonly risk: CommandRisk;
@@ -873,6 +874,8 @@ const READ_ONLY_COMMANDS = new Set<string>([
   'set',
   'unset',
   'ulimit',
+  'sleep',
+  'wait',
 ]);
 
 const GIT_READ_SUBCOMMANDS = new Set<string>([
@@ -1198,6 +1201,83 @@ function checkImperativeInfraMutation(seg: ParsedSegmentSummary): CommandRisk | 
   return null;
 }
 
+const AE_READ_VERBS = new Set<string>(['sessions', 'commands', 'explain', 'doctor', 'schema']);
+const AE_CLIPBOARD_VERBS = new Set<string>(['copy-cmd', 'copy-out']);
+const AE_INFRA_READ_VERBS = new Set<string>(['plan', 'drift', 'log']);
+const AE_INFRA_GATED_VERBS = new Set<string>(['apply', 'revert']);
+
+function isHelpWord(word: string | undefined): boolean {
+  return word === undefined || word === 'help' || word === '--help' || word === '-h';
+}
+
+function hasFlag(args: readonly string[], flag: string): boolean {
+  return args.some((arg) => arg === flag || arg.startsWith(`${flag}=`));
+}
+
+/**
+ * `ae infra`, the gated path of Invariant #13. Each verb is rated by the most the gate lets
+ * it do, and the rows agree with OP_TABLE in actions.ts (a test compares them): a plan, a
+ * drift check and the log change no infrastructure; an apply or a revert changes it only
+ * when it presents a confirm token, and without one it can do no more than ask for one.
+ */
+function riskOfAeInfra(args: readonly string[], reasons: Set<RiskReason>): CommandRisk {
+  const [verb, ...rest] = args;
+
+  if (isHelpWord(verb) || AE_INFRA_READ_VERBS.has(verb)) {
+    return 'read';
+  }
+
+  // Registers a stack and lets the provider fetch its plugins.
+  if (verb === 'init') {
+    return 'mutating';
+  }
+
+  if (!AE_INFRA_GATED_VERBS.has(verb)) {
+    return 'unknown';
+  }
+
+  // Unconfirmed, an apply mints a token and a revert also rewrites the working spec.
+  if (!hasFlag(rest, '--confirm')) {
+    return 'mutating';
+  }
+
+  reasons.add('gated_infra_mutation');
+
+  return 'destructive';
+}
+
+/** The SDK's own CLI. A verb this table does not know stays unknown. */
+function riskOfAe(args: readonly string[], reasons: Set<RiskReason>): CommandRisk {
+  const [verb, ...rest] = args;
+
+  if (isHelpWord(verb) || AE_READ_VERBS.has(verb)) {
+    return 'read';
+  }
+
+  if (AE_CLIPBOARD_VERBS.has(verb)) {
+    return rest.includes('--stdout') ? 'read' : 'mutating';
+  }
+
+  if (verb === 'infra') {
+    return riskOfAeInfra(rest, reasons);
+  }
+
+  // A server runs what its parent sends. Without --allow that is reads only; with it, what
+  // happens depends on lines this text does not show.
+  if (verb === 'serve') {
+    return hasFlag(rest, '--allow') ? 'unknown' : 'read';
+  }
+
+  return 'unknown';
+}
+
+/** The words after the program, with any wrappers and assignments before it dropped. */
+function argsOf(seg: ParsedSegmentSummary): readonly string[] {
+  const at = seg.words.findIndex((word) => baseName(word) === seg.program);
+
+  return at < 0 ? [] : seg.words.slice(at + 1);
+}
+
 function riskOfSegment(
   seg: ParsedSegmentSummary,
   depth: number,
@@ -1345,6 +1425,10 @@ function riskOfSegment(
     );
 
     return maxRisk(risk, isReadVerb ? 'read' : 'unknown');
+  }
+
+  if (seg.program === 'ae') {
+    return maxRisk(risk, riskOfAe(argsOf(seg), reasons));
   }
 
   if (READ_ONLY_COMMANDS.has(seg.program)) {

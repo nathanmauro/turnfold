@@ -709,7 +709,8 @@ export const CONTRACT_SCHEMA_TEXT: string = String.raw`{
         "destructive_command",
         "git_config_exec",
         "sudo_wrapper",
-        "imperative_infra_mutation"
+        "imperative_infra_mutation",
+        "gated_infra_mutation"
       ],
       "x-agentic-unknown": null
     },
@@ -2643,4 +2644,4 @@ export const CONTRACT_SCHEMA_TEXT: string = String.raw`{
 `;
 
 /** What `ae schema --digest` prints: the sha256 of the schema file. */
-export const CONTRACT_DIGEST = 'sha256:9364e5edc00b63e6c285f3d182b067f24e174102823b1928b54e183fe109a547';
+export const CONTRACT_DIGEST = 'sha256:b0a65bfdbf1760d12167377452a45aae5ee87732aaf5cbb454d7d4096ebf636c';

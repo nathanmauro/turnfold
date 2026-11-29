@@ -2,6 +2,6 @@
 {"send":{"id":1,"method":"hello"}}
 {"sendText":"{\"id\": 2, \"method\": \"sessions\"}"}
 {"close":true}
-{"recv":{"schema":"agentic/1","id":1,"ok":true,"result":{"server":"ae","version":"0.1.0","contract":{"id":"urn:agentic-sdk:schema:agentic-1","revision":1,"digest":"sha256:df904c98a9c992129742ee7e5c510175ff0d0b656005709f545903dd22f55b59"},"pid":12033,"pidStart":"Sat Nov 28 23:30:50 2026","methods":["hello","sessions","commands","explain","output","doctor","infra.status","execute"],"allow":[],"limits":{"maxLineBytes":1048576,"maxInFlight":64,"maxResponseBytes":8388608}}},"ignore":["/result/pid","/result/pidStart","/result/version","/result/contract/revision","/result/contract/digest"]}
+{"recv":{"schema":"agentic/1","id":1,"ok":true,"result":{"server":"ae","version":"0.1.0","contract":{"id":"urn:agentic-sdk:schema:agentic-1","revision":1,"digest":"sha256:b0a65bfdbf1760d12167377452a45aae5ee87732aaf5cbb454d7d4096ebf636c"},"pid":26351,"pidStart":"Sat Nov 28 23:39:28 2026","methods":["hello","sessions","commands","explain","output","doctor","infra.status","execute"],"allow":[],"limits":{"maxLineBytes":1048576,"maxInFlight":64,"maxResponseBytes":8388608}}},"ignore":["/result/pid","/result/pidStart","/result/version","/result/contract/revision","/result/contract/digest"]}
 {"recv":{"schema":"agentic/1","id":null,"ok":false,"error":{"code":"truncated_line","phase":"rejected","message":"input ended in the middle of a line"}}}
 {"exit":65}

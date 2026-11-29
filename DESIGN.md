@@ -1011,7 +1011,8 @@ export type RefusalCode =
   | 'spec_dirty' // a revert would overwrite spec edits no revision holds
   | 'plan_failed' // the provider could not plan; nothing changed
   | 'cancelled' // the caller went away before anything was claimed
-  | 'imperative_infra_mutation';
+  | 'imperative_infra_mutation'
+  | 'gated_infra_mutation';
 
 export interface ActionDescriptor {
   id: ActionId;
@@ -1268,7 +1269,7 @@ ignores SIGINT holds the stack `in_progress` until someone ends it by hand; file
 through `file()`/`templatefile()` are outside the spec digest (their effect still shows in the
 change fingerprints) and outside revert snapshots; a restored `.terraform.lock.hcl` that pins
 different provider versions needs a fresh `ae infra init`; `cockpit-svc` has no provider yet
-(its CLI has no plan verb); `riskOf()` still classifies `ae infra ...` as `unknown`.
+(its CLI has no plan verb).
 
 **`riskOf()` Guardrails for Imperative Infrastructure Mutations:**
 Because existing harnesses still run shell tools, `riskOf(command)` in `@agentic-sdk/core/shell.ts`
@@ -1281,6 +1282,31 @@ explicitly detects imperative infrastructure mutations and marks them `destructi
   background server launches.
 - Unplanned IaC bypasses: `terraform apply -auto-approve`, `tofu apply -auto-approve`,
   `terraform destroy`, `tofu destroy`.
+
+**`riskOf()` on the gated path.** `ae infra ...` is rated by the most the gate lets each verb
+do, so a transcript that shows an agent using the lifecycle reads differently from one that
+shows it going around:
+
+| Command                                                  | Risk          | Why                                                             |
+| -------------------------------------------------------- | ------------- | --------------------------------------------------------------- |
+| `ae infra plan`, `drift`, `log`, `help`                  | `read`        | No infrastructure changes; `OP_TABLE` calls these read-only     |
+| `ae infra init`                                          | `mutating`    | Registers a stack; the provider fetches plugins                 |
+| `ae infra apply` or `revert` without `--confirm`         | `mutating`    | Mints a token; a revert also puts a revision's spec in the tree |
+| `ae infra apply` or `revert` with `--confirm`            | `destructive` | Changes live state; reason `gated_infra_mutation`               |
+| `ae sessions`, `commands`, `explain`, `doctor`, `schema` | `read`        |                                                                 |
+| `ae copy-cmd`, `copy-out`                                | `mutating`    | Writes the clipboard; `read` with `--stdout`                    |
+| `ae serve` without `--allow`                             | `read`        | The server refuses every mutating op                            |
+| `ae serve --allow ...`                                   | `unknown`     | What it runs depends on lines the command text does not show    |
+| any other `ae` verb                                      | `unknown`     | The table does not know it                                      |
+
+A confirmed apply is `destructive`, the same level as `terraform apply -auto-approve`, because
+it can delete resources and the token proves what was confirmed, not who confirmed it. The
+reason is what tells the two apart: `gated_infra_mutation` for the lifecycle,
+`imperative_infra_mutation` for the bypass. The infra rows are checked against `OP_TABLE`
+(`packages/core/test/security-and-shell.test.mjs`): every `cliArgv` an infra descriptor
+advertises is `read` exactly when its op is read-only, and never `unknown`. Being the gated
+path excuses nothing else on the line: a substitution, a sensitive redirect, `sudo` or a
+chained `rm` still decide the rating.
 
 **First Two Concrete Production Cases:**
 
@@ -1694,9 +1720,15 @@ the loop starved the drain. Diagnostics can no longer raise, the crash handler s
 reports at most three times, and `packages/cli/test/serve-process.test.mjs` kills a parent
 that owns every pipe but stdin. The stopping matrix of §3.3.1 now holds with stderr gone.
 
-Next after slice 3: `riskOf()` learning that `ae infra ...` is the gated path, not an unknown
-command; then a `cockpit-svc` provider behind the same `InfraProvider` seam, which needs a
-read-only plan verb in `cockpit-svc` first.
+**Slice 4 (2026-11-28, branch `slice-3`): `riskOf()` knows the gated path.** `ae infra ...`
+was an unknown command to the SDK's own classifier, so a transcript of an agent doing the
+right thing was flagged like one doing anything at all. Each `ae` verb is now rated by what
+its gate lets through (§3.6), the infra rows are held to `OP_TABLE` by a test, and
+`RiskReason` gained `gated_infra_mutation` before revision 1 froze. `sleep` and `wait` are
+reads: the fixture's unanswered `sleep 600` had been `unknown`.
+
+Next: a `cockpit-svc` provider behind the same `InfraProvider` seam, which needs a read-only
+plan verb in `cockpit-svc` first.
 
 1. Ship `core/fold/codex.ts` + `node/codex/{adapter,owner}.ts` (`ordinal === 0`, dual-stream
    `call_id` dedupe, observational `lsof`/IPC probe).

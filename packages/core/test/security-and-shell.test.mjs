@@ -312,6 +312,108 @@ test('Invariant #13 (IaC): riskOf flags imperative infra mutations and resolveIn
   );
 });
 
+test('riskOf rates ae infra, the gated path, by what the gate lets each verb do', () => {
+  const stack = 'gcp-lab';
+  const bound = `${stack} --plan hmac-sha256:deadbeef1234 --at 7`;
+
+  const table = [
+    ['ae', 'read'],
+    ['ae --help', 'read'],
+    ['ae sessions --json', 'read'],
+    ['ae commands sess-1 --failed', 'read'],
+    ['ae explain sess-1 3 --json', 'read'],
+    ['ae doctor --recent 5', 'read'],
+    ['ae schema --digest', 'read'],
+    ['ae copy-out sess-1 3 --stdout', 'read'],
+    ['ae copy-out sess-1 3', 'mutating'],
+    ['ae serve --stdio', 'read'],
+    ['ae serve --stdio --allow infra_apply', 'unknown'],
+    ['ae serve --stdio --allow=infra_apply,infra_revert', 'unknown'],
+    ['ae infra', 'read'],
+    ['ae infra help', 'read'],
+    [`ae infra plan ${stack} --json`, 'read'],
+    [`ae infra drift ${stack}`, 'read'],
+    [`ae infra log ${stack}`, 'read'],
+    [`ae infra init --stack ${stack} --provider terraform --spec infra/lab`, 'mutating'],
+    [`ae infra apply ${bound}`, 'mutating'],
+    [`ae infra revert ${stack} --to 6 --at 7`, 'mutating'],
+    [`ae infra apply ${bound} --confirm c2VjcmV0`, 'destructive'],
+    [`ae infra apply ${bound} --confirm=c2VjcmV0`, 'destructive'],
+    [`ae infra revert ${bound} --to 6 --confirm c2VjcmV0`, 'destructive'],
+    [`AGENTIC_STATE_DIR=/tmp/s timeout 60 ae infra plan ${stack}`, 'read'],
+    [`./node_modules/.bin/ae infra drift ${stack}`, 'read'],
+    // Verbs the table does not know stay unknown, the ones this CLI may grow included.
+    ['ae send sess-1', 'unknown'],
+    ['ae infra destroy gcp-lab', 'unknown'],
+    ['ae --root /tmp/x sessions', 'unknown'],
+  ];
+
+  for (const [command, risk] of table) {
+    assert.equal(riskOf(command), risk, command);
+  }
+
+  // The gated path and the bypass are both destructive; the reason tells them apart.
+  const gated = assessCommandRisk(`ae infra apply ${bound} --confirm c2VjcmV0`);
+  const bypass = assessCommandRisk('terraform apply -auto-approve');
+
+  assert.deepEqual(gated.reasons, ['gated_infra_mutation']);
+  assert.deepEqual(bypass.reasons, ['imperative_infra_mutation']);
+  assert.deepEqual(assessCommandRisk(`ae infra apply ${bound}`).reasons, []);
+
+  // Being the gated path buys nothing when the rest of the line is not.
+  assert.equal(riskOf(`ae infra apply ${bound} --confirm $(cat token)`), 'destructive');
+  assert.equal(riskOf(`ae infra plan ${stack} > ~/.ssh/config`), 'destructive');
+  assert.equal(riskOf(`ae infra plan ${stack} && rm -rf infra`), 'destructive');
+  assert.equal(riskOf(`sudo ae infra plan ${stack}`), 'destructive');
+  assert.equal(riskOf(`ae infra plan ${stack} > plan.txt`), 'mutating');
+
+  // A command that only waits is a read, not an unknown.
+  assert.equal(riskOf('sleep 600'), 'read');
+  assert.equal(riskOf('sleep 5 && wait'), 'read');
+});
+
+test('riskOf agrees with OP_TABLE on every argv an infra descriptor advertises', () => {
+  const plan = {
+    kind: 'infra_plan',
+    id: 'plan-1',
+    fidelity: 'exact',
+    provider: 'opentofu',
+    stack: 'gcp-lab',
+    specPath: 'infra/gcp-lab',
+    planHash: 'hmac-sha256:deadbeef1234',
+    stateVersion: 7,
+    summary: { add: 2, change: 1, destroy: 0 },
+    changes: [{ address: 'google_billing_budget.lab', action: 'create' }],
+    reversible: true,
+    irreversible: [],
+  };
+
+  const actions = resolveInfraActions(plan, {
+    revertTo: 6,
+    runtime: new Set(['infra_plan', 'infra_apply', 'infra_revert', 'infra_drift']),
+  });
+
+  assert.equal(actions.length, 4);
+
+  for (const action of actions) {
+    const safety = safetyOf(action.effect);
+    const argv = action.effect.cliArgv;
+    const unconfirmed = riskOf(argv.join(' '));
+    const confirmed = riskOf([...argv, '--confirm', 'c2VjcmV0'].join(' '));
+
+    if (safety.readOnly) {
+      assert.equal(unconfirmed, 'read', action.id);
+
+      continue;
+    }
+
+    // What needs confirmation does its damage only once confirmed; before that it asks.
+    assert.equal(safety.requiresConfirmation, true, action.id);
+    assert.equal(unconfirmed, 'mutating', action.id);
+    assert.equal(confirmed, safety.destructive ? 'destructive' : 'mutating', action.id);
+  }
+});
+
 test('projectOutput cuts safely on UTF-16 surrogate pairs and never fabricates stderr on merged streams', () => {
   // '😀' is 2 UTF-16 code units (0xD83D 0xDE00).
   const s = 'a😀b😀c';
