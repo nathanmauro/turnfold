@@ -4,8 +4,8 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { zstdDecompressSync } from 'node:zlib';
-import { checkConservation } from '@agentic-sdk/core';
-import { codexFold, materializeCodexFold } from '@agentic-sdk/core/fold';
+import { checkConservation } from '@nathanmauro/agentic-sdk-core';
+import { codexFold, materializeCodexFold } from '@nathanmauro/agentic-sdk-core/fold';
 import {
   CodexThreadAdapter,
   discoverRolloutFiles,

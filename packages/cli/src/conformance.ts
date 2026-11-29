@@ -1,5 +1,5 @@
-import type { Assert, Contract, Same, Within } from '@agentic-sdk/core/contract';
-import type { DoctorFileReport, SessionListItem, StackRecord } from '@agentic-sdk/node';
+import type { Assert, Contract, Same, Within } from '@nathanmauro/agentic-sdk-core/contract';
+import type { DoctorFileReport, SessionListItem, StackRecord } from '@nathanmauro/agentic-sdk-node';
 import type {
   CommandParams,
   CommandRow,

@@ -9,13 +9,13 @@ import {
   isValidStackId,
   makeStackUri,
   sanitizeDisplayText,
-} from '@agentic-sdk/core';
+} from '@nathanmauro/agentic-sdk-core';
 import {
   type Authority,
   createAuthority,
   stackStatusResult,
   withNextActions,
-} from '@agentic-sdk/node';
+} from '@nathanmauro/agentic-sdk-node';
 import type { CliIo } from './cli.js';
 
 /**

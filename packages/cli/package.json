@@ -1,5 +1,5 @@
 {
-  "name": "@agentic-sdk/cli",
+  "name": "@nathanmauro/agentic-sdk-cli",
   "version": "0.1.0",
   "description": "ae: list, explain and copy the shell commands coding agents ran, from Claude Code and Codex transcripts, and serve them as agentic/1 over stdio.",
   "keywords": [
@@ -34,8 +34,8 @@
     }
   },
   "dependencies": {
-    "@agentic-sdk/core": "workspace:*",
-    "@agentic-sdk/node": "workspace:*"
+    "@nathanmauro/agentic-sdk-core": "workspace:*",
+    "@nathanmauro/agentic-sdk-node": "workspace:*"
   },
   "files": [
     "dist",

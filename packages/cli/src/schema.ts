@@ -2,7 +2,7 @@ import {
   CONTRACT_DIGEST,
   CONTRACT_REVISION,
   CONTRACT_SCHEMA_TEXT,
-} from '@agentic-sdk/core/contract';
+} from '@nathanmauro/agentic-sdk-core/contract';
 import type { CliIo } from './cli.js';
 
 /**

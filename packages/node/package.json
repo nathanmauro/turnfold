@@ -1,5 +1,5 @@
 {
-  "name": "@agentic-sdk/node",
+  "name": "@nathanmauro/agentic-sdk-node",
   "version": "0.1.0",
   "description": "Node adapters for agentic/1: discover, tail and fold Claude Code and Codex transcripts on disk, and the infra authority behind confirmed applies.",
   "keywords": [
@@ -32,7 +32,7 @@
   },
   "sideEffects": false,
   "dependencies": {
-    "@agentic-sdk/core": "workspace:*"
+    "@nathanmauro/agentic-sdk-core": "workspace:*"
   },
   "files": [
     "dist",

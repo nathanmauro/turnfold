@@ -18,7 +18,7 @@ import {
   isValidStackId,
   sanitizeDisplayLine,
   sanitizeDisplayText,
-} from '@agentic-sdk/core';
+} from '@nathanmauro/agentic-sdk-core';
 import {
   type ConfirmBinding,
   confirmProof,

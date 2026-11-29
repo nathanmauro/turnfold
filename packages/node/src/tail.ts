@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { closeSync, fstatSync, openSync, readSync } from 'node:fs';
-import type { FoldDiagnostics } from '@agentic-sdk/core';
-import type { Fold, FoldEvent } from '@agentic-sdk/core/fold';
+import type { FoldDiagnostics } from '@nathanmauro/agentic-sdk-core';
+import type { Fold, FoldEvent } from '@nathanmauro/agentic-sdk-core/fold';
 
 const HEAD_HASH_BYTES = 4096;
 const TAIL_HASH_BYTES = 65_536;

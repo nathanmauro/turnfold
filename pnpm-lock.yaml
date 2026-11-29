@@ -17,10 +17,10 @@ importers:
 
   packages/cli:
     dependencies:
-      '@agentic-sdk/core':
+      '@nathanmauro/agentic-sdk-core':
         specifier: workspace:*
         version: link:../core
-      '@agentic-sdk/node':
+      '@nathanmauro/agentic-sdk-node':
         specifier: workspace:*
         version: link:../node
 
@@ -28,7 +28,7 @@ importers:
 
   packages/node:
     dependencies:
-      '@agentic-sdk/core':
+      '@nathanmauro/agentic-sdk-core':
         specifier: workspace:*
         version: link:../core
 

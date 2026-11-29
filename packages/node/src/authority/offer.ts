@@ -7,7 +7,7 @@ import {
   type RuntimeCap,
   isValidStackId,
   resolveStackActions,
-} from '@agentic-sdk/core';
+} from '@nathanmauro/agentic-sdk-core';
 import { type Authority, type StackStatus, stackStatusView } from './execute.js';
 import { sealActions } from './seal.js';
 

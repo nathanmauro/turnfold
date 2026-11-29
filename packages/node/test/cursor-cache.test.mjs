@@ -13,7 +13,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { claudeFold } from '@agentic-sdk/core/fold';
+import { claudeFold } from '@nathanmauro/agentic-sdk-core/fold';
 import { ClaudeTranscriptAdapter, TailCursorCache, foldFileIncremental } from '../dist/index.js';
 
 /**
@@ -38,7 +38,10 @@ function prng(seed) {
 /** One exchange: a prompt, a Bash call and its result. Ids come from `n`, text from `rand`. */
 function exchange(n, rand) {
   const words = ['café', '日本語', 'plain', '🚀', 'x'.repeat(1 + Math.floor(rand() * 40))];
-  const text = Array.from({ length: 1 + Math.floor(rand() * 6) }, () => words[Math.floor(rand() * words.length)]).join(' ');
+  const text = Array.from(
+    { length: 1 + Math.floor(rand() * 6) },
+    () => words[Math.floor(rand() * words.length)]
+  ).join(' ');
   const at = (step) => new Date(Date.UTC(2026, 10, 25, 12, 0, n * 3 + step)).toISOString();
 
   return [
@@ -62,7 +65,9 @@ function exchange(n, rand) {
       message: {
         id: `m${n}`,
         role: 'assistant',
-        content: [{ type: 'tool_use', id: `toolu_${n}`, name: 'Bash', input: { command: `echo ${n}` } }],
+        content: [
+          { type: 'tool_use', id: `toolu_${n}`, name: 'Bash', input: { command: `echo ${n}` } },
+        ],
       },
     },
     {
@@ -74,7 +79,9 @@ function exchange(n, rand) {
       timestamp: at(2),
       message: {
         role: 'user',
-        content: [{ type: 'tool_result', tool_use_id: `toolu_${n}`, content: text, is_error: rand() < 0.2 }],
+        content: [
+          { type: 'tool_result', tool_use_id: `toolu_${n}`, content: text, is_error: rand() < 0.2 },
+        ],
       },
     },
   ].map((row) => JSON.stringify(row));

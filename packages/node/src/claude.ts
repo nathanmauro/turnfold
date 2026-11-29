@@ -25,13 +25,13 @@ import {
   isValidNativeId,
   makeSessionUri,
   sanitizeDisplayText,
-} from '@agentic-sdk/core';
+} from '@nathanmauro/agentic-sdk-core';
 import {
   type ClaudeBlobLocator,
   type ClaudeFoldState,
   claudeFold,
   materializeClaudeFold,
-} from '@agentic-sdk/core/fold';
+} from '@nathanmauro/agentic-sdk-core/fold';
 import { BlobStore } from './blob.js';
 import { mostRecentlyActive } from './listing.js';
 import {

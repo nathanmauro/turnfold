@@ -1,11 +1,11 @@
-# @agentic-sdk/cli
+# @nathanmauro/agentic-sdk-cli
 
 `ae`, the command line of [agentic-sdk](https://github.com/nathanmauro/agentic-sdk): list the
 sessions of Claude Code and Codex, the shell commands their agents ran, and what those commands
 printed, from the transcripts on disk.
 
 ```sh
-npm install -g @agentic-sdk/cli
+npm install -g @nathanmauro/agentic-sdk-cli
 
 ae sessions --limit 5
 ae commands <session> --failed

@@ -10,7 +10,7 @@ import {
 } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { isValidStackId } from '@agentic-sdk/core';
+import { isValidStackId } from '@nathanmauro/agentic-sdk-core';
 
 /**
  * A stack is registered once, server-side. The wire only ever names the stack: without the
