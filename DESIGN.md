@@ -314,7 +314,7 @@ flowchart LR
     `@agentic-sdk/core` (`wire.ts`, `actions.ts`, `model.ts`) describe the same shapes and
     are held to the file by tests; the file, not the types, is what is published.
 
-#### 3.3.1 The `ae serve --stdio` Wire (as built, slices 2 and 3)
+#### 3.3.1 The `ae serve --stdio` Wire (as built, slices 2, 3 and 5)
 
 One JSON object per line in each direction, UTF-8, split on `0x0A`:
 
@@ -325,24 +325,31 @@ One JSON object per line in each direction, UTF-8, split on `0x0A`:
 <- {"schema": "agentic/1", "id": null, "ok": false, "error": {"code": "parse_error", "phase": "rejected", "message": "..."}}
 ```
 
-- **The envelope is bespoke, not JSON-RPC, on purpose.** `ok: false` is transport only: the
-  request has no result. An `ExecuteResult`, refusals and failed applies included, always
+- **The envelope is bespoke, not JSON-RPC, on purpose.** `ok: false` means the request has
+  no result: the server did not start it or could not answer it. What the authority decides
+  about an op is always a result. An `ExecuteResult`, refusals and failed applies included,
   travels as `ok: true`, and the result of `execute` is the `ExecuteResult` itself, with
   nothing wrapped around it. A client library that turns protocol errors into exceptions
   therefore cannot lose `needs_confirmation`, `plan_drifted` or a failed apply's receipt in a
   `catch`. A line carrying a `jsonrpc` key is refused, so nobody mistakes the one for the other.
 - **Three rules a client can rely on.**
-  1. Every request line the server reads that has a usable `id` (a string of 1 to 128
-     characters or a safe integer, echoed with its type) gets exactly one response line
-     carrying it, a result or an error. Ids are compared as JSON values: `7` and `7.0` are
-     one id, `7` and `"7"` are two.
+  1. Every request line the server reads that has a usable `id` (a string of 1 to 128 code
+     points or an integer in the safe range, echoed with its type) gets exactly one response
+     line carrying it, a result or an error. Ids are compared as JSON values: `7` and `7.0`
+     are one id, `7` and `"7"` are two, and a server writes an integer id in digits only, so
+     a client whose JSON library keeps `7.0` apart from `7` still finds its answer. An id may
+     be used again once its response is written. A line whose id is still unanswered cannot
+     be told from the request before it: it gets no response of its own and ends the
+     connection (`duplicate_id`).
   2. A response with `id: null` is the last line the server writes, and it writes one only
-     when it ends the connection over a line it cannot attribute to a request. It is held
-     back until every request before that line has answered, and nothing after that line is
-     read, so a request with no answer by then never ran. A server that ends for any other
-     reason (end of input, a signal) writes no such line and answers every request it read.
-     Output that just stops with a request unanswered means the server was killed, and
-     nothing is known about that request.
+     when it ends the connection over input it cannot attribute to a request: a line that is
+     not a request, one with no usable id or with an id still unanswered, a line over the
+     limit, or input that ends in the middle of a line. It is held back until every request
+     before that has answered, and nothing after it is read, so a request with no answer by
+     then never ran. A server that ends for any other reason (input that ends after a whole
+     line, a signal) writes no such line and answers every request it read. Output that
+     ends with a request unanswered and no `id: null` line means the server or the
+     connection was cut off, and nothing is known about that request.
   3. `error.phase` says whether a failed request started, whatever its `code` is.
      `rejected`: nothing was read, run or changed (`bad_params`, `unknown_method`,
      `not_permitted`, `unsupported_schema`, `shutting_down`, and every `id: null` fault).
@@ -355,16 +362,27 @@ One JSON object per line in each direction, UTF-8, split on `0x0A`:
 - **What a client branches on, and what it only displays.** `error.phase` and
   `result.outcome` (`done` | `refused` | `failed`) are closed and will never gain a value.
   `error.code` and `reason` explain them and may. A client written today therefore knows what
-  to do with an error code or a refusal reason invented next year. Two things would
-  otherwise send it to an open enum, and each has a rule instead: a refusal that carries
-  `confirmToken` is a question (send the same ref again with the token), whatever its
-  `reason`; and `outcome` says what happened, so a receipt `status` explains it and never
-  overrides it.
+  to do with an error code or a refusal reason invented next year, and it shows the new
+  one as it came: all three lists (error codes, refusal reasons, failure reasons) read an
+  unknown value as itself, never as a stand-in that would hide what the server said. Two
+  things would otherwise send a client to an open enum, and each has a rule instead: a
+  refusal that carries `confirmToken` is a question (send the same ref again with the
+  token), whatever its `reason`; and `outcome` says what happened, so a receipt `status`
+  explains it and never overrides it.
+- **The same ref plus the token is always the whole next request.** A token is issued only
+  when that is true, so a client that follows the rule cannot loop and never has to know
+  which op it is confirming. A revert is one ref sent twice with the token between: the
+  token, not a second hash on the op, is what binds the second step to the plan shown. A
+  refusal names that plan in `planHash` (revision 2), `plan_drifted` shows the plan as it is
+  now and carries no token (its ref names the old plan, so the same ref would not do), and
+  a plan left out of an oversize line can be read again with `infra_plan`, naming
+  `targetRevision` for a revert, and confirmed only when the two hashes are equal.
 - **Two doors left open, both shut to a client that does not ask.** A line without `ok` is
   not a response: a server writes one only on a connection whose client asked for it, by a
   means a later revision defines (progress, events). And a connection speaks `agentic/1`
-  unless its `hello` names another schema the server speaks, so one binary can carry a later
-  contract. `Response` itself is a closed union: `ok` is true or false and both are taken.
+  unless the first request on it is a `hello` that names another schema the server speaks,
+  so one binary can carry a later contract; a `hello` naming one it does not speak is
+  `unsupported_schema` and changes nothing. `Response` itself is a closed union: `ok` is true or false and both are taken.
 - **Methods:** `hello`, `sessions`, `commands`, `explain`, `output`, `doctor`, `infra.status`
   and `execute`. The read methods share `packages/cli/src/queries.ts` with `ae <verb> --json`,
   so both print the same bodies: a `--json` document is the method's result with `schema`
@@ -373,13 +391,20 @@ One JSON object per line in each direction, UTF-8, split on `0x0A`:
   table of what a request may say. A missing or mistyped param, or anything the schema does
   not name at any depth of the request (a property on the ref, on its op, on its target), is
   `bad_params` with a JSON Pointer into the request line (`/params/ref/target/region`), and
-  never reaches the authority.
-- **A request names no paths.** A session is named by its uri (`agent://<harness>/<id>`, the
-  whole name, so a second harness needs no new param), by id, or by an id prefix
-  (`[A-Za-z0-9._-]`, no separators). They are tried in that order, and a prefix that matches
-  several sessions is `not_found`. A command is a one-based index (text that is all digits is
-  nothing else), an id, or an id prefix. `doctor` takes `recent: N` and not a file, and `ae infra init`, which binds a
-  stack to a spec directory, is not a method at all. Responses can still show one (a plan's
+  never reaches the authority. A ref that carries a `seal` is held to it before that, as it
+  arrived (§3.3.2).
+- **A request names no paths, and can name everything a response hands out.** A session is
+  named by its uri (`agent://<harness>/<id>`, the whole name, so a second harness needs no
+  new param), by id, or by an id prefix (`[A-Za-z0-9._-]`, no separators). They are tried in
+  that order, and a prefix that matches several sessions is `not_found`. A subagent's session
+  is named by its uri and by nothing else (`.../sub/<agentId>`, nested up to four deep), which
+  is what a `BlobHandle` or a row of `commands{subagents: true}` carries. A command is a
+  one-based index (text that is all digits is nothing else), `=` followed by an exact id,
+  an id, or an id prefix. An index is the command's place among the commands of the session
+  that ran it (`command.sessionUri`), every branch included and its subagents' left out, so
+  it does not move when a list is filtered, widened or grows; a harness whose ids are all
+  digits is why `=<id>` exists. `doctor` takes `recent: N` and not a file, and `ae infra
+init`, which binds a stack to a spec directory, is not a method at all. Responses can still show one (a plan's
   `specPath`, a stack's `specRoot`): the parent is local and already trusted with them.
 - **Mutation authority is fixed at spawn.** A server started without `--allow` carries reads
   and the read-only ops (`diff`, `infra_plan`, `infra_drift`). A mutating op runs only if the
@@ -387,27 +412,41 @@ One JSON object per line in each direction, UTF-8, split on `0x0A`:
   `not_permitted`. No message changes the set, there is no wildcard, and `hello` reports it. An
   op this build does not know is `bad_params` and never reaches the authority. `--allow` only
   opens the door: every gate of §3.6.1 still runs behind it.
-- **`--grease[=N]` makes the server behave like next year's.** Every object the schema
-  describes in a response gains one property named `x-grease-<hex>`, at a position that
-  changes from line to line and with a value of any JSON type, nested ones included. A
-  client that reads tolerantly cannot tell; one that closes its objects, or matches a line by
-  its first bytes, fails on the first response. Only properties are added: an invented enum
-  value or union member would be a lie about what happened, and the golden vectors cover
-  those. Maps and free-form objects are left alone (a key there is data). No name in the
-  contract starts with `x-grease-`, and the linter keeps it so. Because a ref round-trips
-  verbatim, a greased server takes its own grease off `params.ref` before the strict check
-  and relaxes nothing else. `N` seeds what is added; without it the seed is random and
-  printed to stderr.
+- **`--grease[=N]` makes the server behave like next year's.** Every object whose
+  properties the schema lists gains one property named `x-grease-<hex>` in a response, at a
+  position that changes from line to line and with a value of any JSON type, nested ones
+  included. A client that reads tolerantly cannot tell; one that closes its objects, or
+  matches a line by its first bytes, fails on the first response. Maps and free-form
+  objects are left alone (a key there is data, and a greased counter would be a made-up
+  count). A ref is greased like anything else and then sealed again over the grease, so a
+  client that decodes a ref into the fields it knows and encodes it again is answered
+  `bad_params`: the one mistake a tolerant reader makes easy is the one grease now catches.
+  When a ref comes back the seal is checked first, as it arrived; then the server takes its
+  own grease off `params.ref` before the strict check and relaxes nothing else. No name and
+  no value in the contract starts with `x-grease-`, and the linter keeps it so. The rule
+  reserves one more thing a greased server may do, add to a list of actions one that cannot
+  be taken, with a grease id and effect kind. `ae` does not do it yet: both replayers
+  compare lists position by position and would have to learn to drop such a member first.
+  An invented value anywhere else would be a lie about what happened, and the golden
+  vectors cover unknown enum values and union members. `N` seeds what is added; without it
+  the seed is random and printed to stderr.
+- **Every string on the wire is well-formed Unicode.** A transcript can hold half a
+  surrogate pair (a tool cut its output by code unit). Written out as it is, Rust's
+  `serde_json` rejects the whole line and Go rewrites it, so the server replaces a lone
+  surrogate with U+FFFD as it encodes (`encodeWireJson`), one unit for one unit, on the wire
+  and in `--json` documents; a preview is never cut inside a pair, and a `...Units` count is
+  of the text as sent.
 - **Limits** (reported by `hello`): request lines up to 1 MiB, 64 requests accepted and not yet
   answered, response lines up to 8 MiB. A larger read result is `result_too_large`, naming
   `limit` as the way out. An `execute` result must always arrive, so one that is too large is
   sent without its `data` and with `dataOmitted: true`, and if that is still too large,
   without its `actions` as well: a plan and what a stack offers can be read again, the
-  confirm token and the receipt cannot. When 64 requests are in flight, or 8 MiB of responses
+  confirm token, the `planHash` it is bound to and the receipt cannot. When 64 requests are in flight, or 8 MiB of responses
   are unwritten, the server stops reading. It never drops a request or a response.
 - **Order.** Requests are dispatched in arrival order. Reads answer in that order; `execute`
   is asynchronous, so its answer can arrive after later reads. Match by `id`. Two requests in
-  flight under one `id` end the connection (`duplicate_id`).
+  flight under one `id` end the connection (`duplicate_id`); an id whose answer has been
+  written is free again.
 - **A line the server cannot attribute to a request ends the connection:** bytes that are not
   UTF-8 JSON, an unusable `id`, a line over the limit, input that ends mid-line, a duplicate
   `id`. The server writes one `id: null` response, after the answers to everything it had
@@ -428,7 +467,7 @@ apply it claimed has an outcome in the ledger. It never abandons a claimed apply
 | (server bug: uncaught exception)                 | answered `shutting_down` | refused `cancelled`      | runs to its outcome                                                              | 70       |
 | SIGKILLs the server                              |                          |                          | the provider finishes alone; the stack is owned until it exits, then `in_doubt`  | (killed) |
 
-#### 3.3.2 The Published Contract (`contract/agentic-1.schema.json`, slice 3)
+#### 3.3.2 The Published Contract (`contract/agentic-1.schema.json`, slices 3 and 5)
 
 `agentic/1` is one hand-kept JSON Schema file (draft 2020-12, 120 definitions). It is the
 source: the build embeds it byte for byte (`scripts/gen-contract.mjs` writes
@@ -443,25 +482,33 @@ reports are one thing.
   against it, strictly.
 - **A keyword profile small enough to implement anywhere.** `type`, `properties`, `required`,
   `additionalProperties`, `items`, `const`, `enum`, `oneOf`, `$ref`, `pattern`, `minLength`,
-  `maxLength`, `minimum`, `maximum`. No `allOf`, `anyOf`, `if`, `not` or `format`. Lengths
-  the contract reports about text (`...Units`) are UTF-16 code units, the unit previews are
-  cut in, and are sizes to show and compare, never offsets. A validator
-  for it is about 350 lines (`packages/core/src/contract/validate.ts`); a linter
+  `maxLength`, `minimum`, `maximum`, and `description`, which a validator skips and the
+  freeze does not. No `allOf`, `anyOf`, `if`, `not` or `format`. Lengths the contract reports
+  about text (`...Units`) are UTF-16 code units, the unit previews are cut in, and are sizes
+  to show and compare, never offsets. A validator for it is under 400 lines
+  (`packages/core/src/contract/validate.ts`; the Python one is about 150); a linter
   (`lint.ts`) holds the file to the profile, and each rule exists for a reason another
   language would otherwise trip on:
   - every `oneOf` of objects names its discriminator (`x-agentic-discriminator`) and each
-    member pins it with a `const`, so a union is a `match`, a sealed interface or a tagged
-    enum, never a guess from which properties are present;
+    member pins it with a `const` no sibling repeats, so a union is a `match`, a sealed
+    interface or a tagged enum, never a guess from which properties are present;
   - a property is optional or nullable, never both;
   - every integer states bounds inside the IEEE 754 safe range;
   - string lengths count code points, and patterns are anchored and avoid the constructs
     that differ between ECMAScript, Python `re`, Java and RE2;
+  - a stability mark sits on a definition and nowhere else: one on a property could never
+    be dropped, and its insides would have been compared all along;
+  - no name and no value starts with `x-grease-`;
   - every definition is described and reachable from a method, a document or a root.
 - **Requests closed, responses open.** A server validates a request strictly: an unknown
   property, enum value or union member anywhere in it is `bad_params`. A client reads a
   response tolerantly: it ignores properties it does not know, reads an unknown value of an
-  open enum (`x-agentic-known`) as the fallback the schema names (`x-agentic-unknown`), and
-  treats a union member with an unknown discriminator as one it cannot act on. `enum` is used
+  open enum (`x-agentic-known`) as the schema says to (`x-agentic-unknown`: a known value to
+  stand in for it, or `null` to carry the string as it came), and treats a union member
+  with an unknown discriminator as one it cannot act on. A stand-in is used only where it
+  errs toward caution (`stateLabel` reads as `unresolved`, a plan's `fidelity` as `glance`).
+  A refusal reason, an error code and a failure reason are carried: read as `unsupported`,
+  a refusal invented next year would hide an action for good. `enum` is used
   only where the list can never grow, and `x-agentic-closed` says why. The same mark on a
   union closes it: `ExecuteResult` carries it, so an outcome the schema lacks is not a result
   for any reader, exactly as an unknown `error.phase` is not an error.
@@ -472,47 +519,88 @@ reports are one thing.
   what an op is. A row of an op nothing implements carries `"stability": "experimental"`,
   like its definition, and is as unpromised: `diff` is not frozen at "returns no data".
 - **Identity.** `ae schema` prints the file; `ae schema --digest` prints
-  `sha256:<hex of the file>`; `ae schema --revision` prints its revision. `hello.contract`
-  carries `{id, revision, digest}`, so a client pins the digest it was written against and
-  knows at connect time whether the server speaks exactly that or something newer.
+  `sha256:<hex of the file's bytes>`; `ae schema --revision` prints its revision.
+  `hello.contract` carries `{id, revision, digest}`, so a client pins the digest it was
+  written against and knows at connect time whether the server speaks exactly that or
+  something newer. The digest is of bytes and the gate compares bytes: a schema that claims
+  a frozen revision must be that file exactly (`sameRevisionIssues`), so a reordered key or
+  a converted line ending is a new revision, not a foreign digest under an old number.
+  `.gitattributes` marks `contract/**` as `-text` so a checkout cannot convert it.
 - **Frozen at revision 1 (slice 3d).** `contract/frozen/agentic-1.r1.schema.json` is the file
   as frozen, byte for byte. From here the schema changes only by addition, each change bumps
   the revision, and one revision has one digest: a schema that differs from the frozen file
   of its own revision fails the build's tests. `compatIssues(frozen, current)`
   (`contract/compat.ts`) is what "addition" means. Allowed: a new definition, a new optional
   property, a new value of an open enum, a new member of an open union, a new method,
-  document or op, a reworded description, a new rule. Not allowed: removing or renaming
-  anything; changing a type, const, closed enum, closed union, bound, length, pattern,
-  discriminator or unknown-value reading; making a property required or no longer required;
-  opening or closing an object. The gate is an allow-list: it compares every key of every
-  node, so a keyword it has no rule for (`minItems`, `format`, `allOf`) is a change and not
-  a blind spot. A file that differs at all from a frozen one must carry a higher revision,
-  which is what keeps "one revision, one digest" true for a reworded description too.
-  Revision 2 is the first to go through the gate: three optional `actions` properties and
-  one rule, with the frozen revision 1 file untouched. It is not frozen yet.
-  Constraints are frozen in both directions on purpose:
+  document or op, a new rule. Not allowed: removing or renaming anything; changing a type,
+  const, closed enum, closed union, bound, length, pattern, discriminator, unknown-value
+  reading or description; making a property required or no longer required; opening or
+  closing an object. The gate is an allow-list: it compares every key of every node, so a
+  keyword it has no rule for (`minItems`, `format`, `allOf`) is a change and not a blind
+  spot. Key order is not content to the gate (two nodes that differ only in it compare
+  equal, so a reordered row is not reported as a break), but it is to the digest, so a file
+  that differs at all from a frozen one must carry a higher revision.
+  Revision 2 is the first to go through the gate: five optional properties (`actions` on
+  three results, `ExecuteRefused.planHash`, `OpInfraPlan.targetRevision`) and two rules,
+  with the frozen revision 1 file untouched. It is not frozen yet.
+- **A description is frozen like any other key.** Descriptions are where the contract says
+  "oldest first", "tried in that order", "a replace counts as one add and one destroy", and
+  a gate that let them be reworded let those flip with a revision bump. Sorting sentences
+  into normative and explanatory would need a judgement nobody can check, so there is none:
+  every description is part of the promise (the profile says so), none is ever reworded,
+  and what only explains lives in `contract/README.md`, which may change. The price is that
+  a typo in a description is permanent.
+- **Why both directions.** Constraints are frozen in both directions on purpose:
   loosening one breaks the peer that validates, tightening one breaks the peer that writes,
   and which is which depends on whether the shape sits in a request or a response. A rule
   that needs no such bookkeeping is one nobody gets wrong.
 - **What the freeze does not cover.** A definition marked `x-agentic-stability:
-experimental` (17 of 120: the session ops, slots, non-root lineage, the approval phase, the
-  send receipt) is a shape no code produces yet. It may change freely, may not vanish, and
+experimental` (16 of 120: the session ops, slots, fork and continuation lineage, the
+  approval phase, the send receipt) is a shape no server implements yet. It may change freely, may not vanish, and
   is frozen from the revision that drops the mark. `unstable` (`Diagnostics`) is the same
-  for good. The coverage gate below is what keeps the mark honest. One thing about an
-  experimental member of a stable union is frozen all the same: it stays an object with the
-  discriminator value it had, or it would start matching as one of its stable siblings.
+  for good, and it is produced today. The coverage gate below is what keeps the mark
+  honest, in both directions: a stable shape must be produced by real code, and an
+  experimental one must never be written by a server or by `ae --json`. The second half
+  found one the first time it ran: a subagent's lineage was marked experimental and served
+  on every subagent session, with a made-up parent item. It is stable now, with the parent
+  left out when it is not known (§7.4). An unpromised shape can sit inside a promised response (`diagnostics` is required
+  in `commands` and in every file `doctor` reports, and `lineage` is a union with
+  experimental members), so the profile says what a reader does with
+  one, and that much is frozen: it checks the value for its JSON type and, in a union, its
+  discriminator, may show it, and never acts on what is inside. The validator and the
+  reader in both languages do exactly that, and the gate pins the JSON type of every
+  unpromised definition and the discriminator value of every unpromised member of a
+  promised union, or a changed one would start matching as a stable sibling or fail a
+  client that validates as the README tells it to. A client never sends one.
 - **A ref a server issued goes back verbatim.** A client sends back exactly the `ActionRef`
   an action carried, adding only `confirmToken`. It never rebuilds one from parts it
   understood, and it never runs the tolerant reader over one: a ref with what a newer server
   added taken off is a different request, and the strict server would accept it and act on
   the default. `ActionRef` is marked `x-agentic-verbatim`, and both readers (TypeScript and
-  Python) leave such a value whole.
+  Python) leave such a value whole and check it for its JSON type only. Verbatim means the
+  JSON value: key order and the spelling of a number are not part of it, everything else is.
+- **And the server can tell when one did not.** Advice does not survive a client that
+  decodes into structs, the default in Go, Rust and Java: what it sends back is a
+  well-formed ref with the newer property gone, and nothing distinguishes it from a ref the
+  client wrote. So an issued ref carries a `seal` (`authority/seal.ts`): a digest of the
+  canonical JSON of everything in the ref but the seal and `confirmToken`. The surface
+  checks it on the ref as it arrived, before validation, and a ref that came back as
+  something else is `bad_params` and never reaches a gate. A seal the server could not have
+  made is refused the same way. It had to be in revision 1: a detection field added later
+  would be stripped by the very clients it is meant to catch. The seal is unkeyed on
+  purpose. It is not a secret and not authority: a client may write an unsealed ref for
+  anything, and every ref meets every gate, so forging a seal buys nothing that leaving it
+  off does not. What it catches is stripping, and a keyed seal would only add a secret to
+  manage and a reason to believe a sealed ref deserves more trust.
 - **The server issues the refs (revision 2, slice 5).** `infra.status` and every `done` or
   `refused` result of `execute` carry optional `actions`: what the server offers next for
   the stack, each an `ActionDescriptor` whose `invoke` effect holds the ref to send back.
   After a plan or a drift check that found changes, the apply among them names exactly that
-  plan; after a refusal that shows a plan, the apply or revert names the plan shown, and it
-  is the ref the token goes on. An apply is offered only for a plan that changes something
+  plan; after a refusal that shows a plan, the apply names the plan shown and the revert
+  is the same ref that was refused, and either is the ref the token goes on. After a plan
+  of an earlier revision's spec (`infra_plan` with `targetRevision`), what is offered is
+  the revert to it, since that spec is not in the working tree and an apply could not name
+  it. Every issued ref is sealed. An apply is offered only for a plan that changes something
   and was made at the state the ledger is in; a revert goes to the last revision that
   applied before the current one (`revertTargetOf`); an op the server was not spawned to
   carry is listed with `availability: { ok: false, reason: 'unsupported' }`, and a mutating
@@ -524,15 +612,22 @@ experimental` (17 of 120: the session ops, slots, non-root lineage, the approval
   comes back. `ae infra ... --json` prints the same documents, so each action's `cliArgv`
   is the next command line for a surface that can only spawn.
 - **A client may still write a ref for a stack it names itself.** `target` and `op` are the
-  whole of it, and a mutating op also carries the `stateVersion` the client last read. Without it the op
-  is refused `stale_state`: saying nothing is not saying "latest". `actionId`, `subject` and
-  `argsHash` are display fields of a server-issued ref and optional.
+  whole of it, a mutating op on a stack also carries the `stateVersion` the client last
+  read, and it has no seal. Without the version the op is refused `stale_state`: saying
+  nothing is not saying "latest". The promise is scoped to stacks because that is where a
+  version exists: no session shape exposes one yet, and a rule that every mutating op
+  carries it would have made `send` unanswerable. A client never writes a ref from the
+  parts of one it was issued, not even after `stale_state`: it reads `infra.status` and
+  takes the ref offered there. `actionId`, `subject` and `argsHash` are display fields of a
+  server-issued ref and optional.
 - **The tolerant reader is a function, not advice.** `readContract(def, value)`
   (`contract/read.ts`) is what "responses are open" means: it drops properties the schema
-  does not name, reads an unknown value of an open enum as its `x-agentic-unknown`, and cuts
-  a union member with an unknown discriminator down to its discriminator. What comes out is
-  a value this build fully knows, safe to switch on exhaustively, except inside a verbatim
-  value, which it does not touch.
+  does not name, reads an unknown value of an open enum as its `x-agentic-unknown` or
+  carries it when that is `null`, and cuts a union member down to its discriminator when
+  the discriminator is unknown or the member is unpromised. What comes out is a value this
+  build fully knows, except a carried string, an unpromised value that is not a union
+  member (`Diagnostics`: whole, to show) and a verbatim value, which it does not touch.
+  `forDisplay` reads a copy of a ref like anything else, to show or compare, never to send.
 
 **The kit (`contract/`, slice 3c).** What somebody writing a client in another language is
 handed, and nothing in it depends on the TypeScript (`contract/README.md` is its front door):
@@ -542,22 +637,29 @@ handed, and nothing in it depends on the TypeScript (`contract/README.md` is its
   implementation gets wrong are there on purpose: a boolean is not an integer, `1.0` and
   `1e2` are, length counts code points, `$` is the end of the string and not the place before
   a final newline, a pointer escapes `/` and `~`. `vectors/read.json`: values from a newer
-  server, and what a client of this schema reads from them.
+  server, and what a client of this schema reads from them. 153 cases in all, among them a
+  sealed ref, nested subagent uris, a fragment kind nobody has defined, `=<id>`, null
+  counts, an unknown refusal carried as it came, and an unpromised member checked for its
+  type only.
 - **Transcripts.** `transcripts/*.ndjson`: ten conversations recorded from the real binary
   by `scripts/transcripts.mjs record`, never written by hand. Reads, errors that keep the
   connection, each fault that ends it (exit 65, `id: null` last), a read-only server, and
   the infra lifecycle on real Terraform, driven through the refs the server issues: plan,
   apply refused without the token, apply, the same ref refused as stale, drift, an edit to
-  the spec, apply, revert; and an apply that Terraform fails, by a client that writes its
-  own refs. A step is a
+  the spec, apply, a plan of the revision a revert would go to, and the revert as one ref
+  sent twice with the token between; an issued ref with its op swapped under the seal and
+  a seal a client made up, both `bad_params`; a subagent's session by uri, an index inside
+  it and `=<id>`; and an apply that Terraform fails, by a client that writes its own refs.
+  A step is a
   line sent, a line expected (with the JSON Pointers that differ between runs listed, and
   the ones a later request needs captured), a file written, end of input, or the exit code.
-- **A second-language client.** `kit/replay.py`, Python standard library only, about 700
+- **A second-language client.** `kit/replay.py`, Python standard library only, about 800
   lines with its own validator and reader. It reads the schema file, the vectors and the
   transcripts and nothing else, drives the real binary through every transcript, and checks
-  that `hello.contract` names the file it was given. It found nothing wrong with the
-  contract; it is run by the test suite, plain and against a greased server, so it stays
-  true.
+  that `hello.contract` names the file it was given. It is run by the test suite, plain and
+  against a greased server, so it stays true. Against a greased server it compares as a
+  client reads and takes the seals off the copies it compares, since a greased server seals
+  over its grease; what it sends back is the ref as it arrived.
 
 ### 3.4 Exact TypeScript Interfaces
 
@@ -583,7 +685,8 @@ export type Evidence = 'native' | 'hook' | 'lsof' | 'argv' | 'parsed' | 'inferre
 
 export type Lineage =
   | { kind: 'root' }
-  | { kind: 'subagent'; parent: ItemRef; role?: string }
+  // `parent`: the item that started it, absent when no transcript read so far says which.
+  | { kind: 'subagent'; agentId: string; parent?: ItemRef }
   | { kind: 'fork'; of: SessionUri; inheritedThroughItemId?: string }
   | {
       kind: 'continuation';
@@ -778,14 +881,17 @@ export type TurnItemFact =
   | SubagentFact
   | CompactionFact;
 
+// As built. A count is null when the harness does not report it, which is not zero: a
+// harness without cache accounting must not read as "measured, none".
 export interface TokenUsage {
-  inputTokens: number;
-  outputTokens: number;
-  cacheReadTokens?: number;
-  cacheWriteTokens?: number;
+  inputTokens: number | null;
+  outputTokens: number | null;
+  cacheReadTokens: number | null;
+  cacheWriteTokens: number | null;
   reasoningTokens?: number;
   costUsd?: number;
-  messageIds: string[]; // exposed for cross-file fork deduplication (H6)
+  model?: string;
+  messageId?: string; // exposed for cross-file fork deduplication (H6)
 }
 
 export interface TurnFact {
@@ -805,19 +911,24 @@ export interface TurnFact {
   usage?: TokenUsage;
 }
 
+// As built, and as published.
 export interface SessionFact {
-  uri: SessionUri;
+  uri: SessionUri; // compare it or send it back; never build one from `nativeId`
   harness: Harness;
-  nativeId: string;
+  nativeId: string; // the harness's id for this session; a subagent's is its own agent id
   title: {
     text: string;
-    source: 'custom' | 'agent_name' | 'ai' | 'tab' | 'first_prompt' | 'last_prompt' | 'fallback';
+    source: 'custom' | 'agent_name' | 'ai' | 'first_prompt' | 'last_prompt' | 'fallback';
   };
-  cwd: string;
-  git?: { branch?: string; commit?: string; worktreeRoot?: string };
+  cwd: string | null;
+  gitBranch?: string;
+  version?: string;
   lineage: Lineage;
-  createdAtMs?: number;
-  lastActivityMs?: number; // last conversation row timestamp, NEVER stat.mtime
+  startedAtMs: number | null;
+  lastActivityAtMs: number | null; // last conversation row timestamp, NEVER stat.mtime
+  usage?: TokenUsage; // absent when the harness reports no usage at all
+  turnCount: number;
+  activeTurnCount: number;
 }
 
 export interface Clock {
@@ -878,23 +989,42 @@ export interface Fold<S> {
 ```ts
 export type WhatItIsSource = 'agent_claim' | 'commentary' | 'grammar' | 'none';
 export type CommandRisk = 'read' | 'mutating' | 'destructive' | 'unknown';
+export type CommandStateLabel =
+  | 'awaiting_approval'
+  | 'running'
+  | 'ok'
+  | 'failed'
+  | 'denied'
+  | 'interrupted'
+  | 'background'
+  | 'unresolved'; // what a reader takes a label it does not know for
 
+// As built, and as published. Flat on purpose: a row in another language needs no join.
 export interface CommandView {
-  ref: ItemRef;
-  atMs: number;
-  durationMs: number | null;
+  id: string; // the item id: `=<id>` names this command exactly
+  turnId: string;
+  sessionUri: SessionUri; // the session that ran it; a row's index counts in this session
   liveness: Liveness;
-  state: CommandPhase;
+  atMs: number | null; // null when the harness does not say
+  durationMs: number | null;
   command: string; // raw runnable command — ALWAYS what copyCommand copies
   label: string; // 1-line compact display (leading cd stripped)
-  effectiveCwd: string | null; // stripped leading `cd <dir>` resolved against fact.cwd
   program: string; // binary past sudo/env/cd/timeout/guards
   subcommand: string | null;
+  cwd: string | null;
+  effectiveCwd: string | null; // stripped leading `cd <dir>` resolved against fact.cwd
   chainedSegments: number; // >1 or $() appends "(+N chained)" to label/whatItIs
+  hasSubstitution: boolean;
   whatItIs: { text: string; source: WhatItIsSource }; // display-only; NEVER drives safety
   risk: CommandRisk; // conservative; 'unknown' treated as destructive
-  riskReasons?: string[]; // e.g. ['imperative_infra_mutation']
-  note?: string;
+  riskReasons: RiskReason[]; // e.g. ['imperative_infra_mutation']
+  state: CommandPhase;
+  // `state` as one word for a badge: the phase, except that a settled command shows its
+  // outcome, or `background` when it ran in the background.
+  stateLabel: CommandStateLabel;
+  exitCode: number | null;
+  note: string;
+  output: OutputFact;
 }
 
 export interface OutputText {
@@ -903,18 +1033,18 @@ export interface OutputText {
   merged?: string;
 }
 
+// As built. Every string is well-formed Unicode: a preview is never cut inside a surrogate
+// pair, and the unit counts are of the text as sent.
 export interface OutputView {
-  streams: 'split' | 'merged';
-  source: 'transcript' | 'hook_clipped';
   preview: string;
   stdoutPreview?: string;
   stderrPreview?: string;
   shownUnits: number;
-  totalUnits?: number;
+  totalUnits: number | null;
   complete: boolean; // true ONLY when sourceComplete && !truncatedByPreview
   truncatedByPreview: boolean;
   sourceComplete: boolean;
-  fullHandle?: BlobHandle;
+  fullHandle?: BlobHandle; // read with `output`: session, `=<itemId>`, stream
 }
 
 export interface HookCommandInput {
@@ -1004,9 +1134,13 @@ export type Op =
   | { op: 'diff' }
   // One home per fact: the stack is on the target, the hash and revision are on the op.
   // Provider and spec path never cross the wire (§3.6.1).
-  | { op: 'infra_plan' }
+  // `targetRevision` on a plan (revision 2): plan the spec that revision recorded, as a
+  // revert to it would, and leave the working spec alone.
+  | { op: 'infra_plan'; targetRevision?: number }
   | { op: 'infra_apply'; planHash: string }
-  | { op: 'infra_revert'; targetRevision: number; inversePlanHash?: string }
+  // No hash on a revert: the confirm token is what binds the second step to the plan shown,
+  // so the same ref is sent before and after.
+  | { op: 'infra_revert'; targetRevision: number }
   | { op: 'infra_drift' };
 
 // Every union is tagged. A reader never infers a member from which properties are present.
@@ -1029,9 +1163,13 @@ export interface ActionRef {
   subject?: ActionSubject; // display
   target: InvokeTarget;
   op: Op;
-  stateVersion?: number; // the target's state the caller saw; a mutating op is refused without it
+  // The target's state the caller saw. A mutating op on a stack is refused without it.
+  stateVersion?: number;
   argsHash?: string; // display tag only; the authority never compares it
-  confirmToken?: string; // server-issued, single-use
+  // Set by the surface that issued the ref, never by a caller: a digest of the rest of the
+  // ref. One that carries it must come back equal as a JSON value, `confirmToken` apart.
+  seal?: string;
+  confirmToken?: string; // server-issued, single-use, bound to the plan that was shown
 }
 
 export type ActionEffect =
@@ -1045,7 +1183,8 @@ export type ActionEffect =
   | { kind: 'open_location'; path: string; line?: number }
   | { kind: 'navigate'; target: SessionUri | SlotUri; fallbackCopyText: string }
   | { kind: 'present_text'; title: string; text: string; spokenText?: string }
-  | { kind: 'invoke'; ref: ActionRef; cliArgv: string[] }; // argv[], NEVER a shell string
+  // argv[], NEVER a shell string. Absent when the surface has no command line for it.
+  | { kind: 'invoke'; ref: ActionRef; cliArgv?: string[] };
 
 export interface Safety {
   readOnly: boolean;
@@ -1070,8 +1209,9 @@ export type RefusalCode =
   | 'spec_dirty' // a revert would overwrite spec edits no revision holds
   | 'plan_failed' // the provider could not plan; nothing changed
   | 'cancelled' // the caller went away before anything was claimed
-  | 'imperative_infra_mutation'
-  | 'gated_infra_mutation';
+  | 'imperative_infra_mutation';
+// A reader that meets a code it does not know carries it as it came (`x-agentic-unknown`
+// is null): it acts on `outcome` and shows the code.
 
 export interface ActionDescriptor {
   id: ActionId;
@@ -1123,10 +1263,13 @@ export type ExecuteResult =
       outcome: 'refused';
       reason: RefusalCode;
       detail?: string;
-      confirmToken?: string; // with needs_confirmation
+      confirmToken?: string; // present exactly when the refusal is a question
+      // The plan this is about: the one the token is bound to, or with plan_drifted the
+      // plan as it is now. Here even when `data` had to be left out (revision 2).
+      planHash?: string;
       data?: ExecuteData; // the plan as it is now, with needs_confirmation and plan_drifted
       dataOmitted?: boolean;
-      actions?: ActionDescriptor[]; // the apply or revert here names the plan in `data`
+      actions?: ActionDescriptor[]; // the apply or revert here is the ref the token goes on
     }
   // Something was claimed and then went wrong. Some of it may have taken effect.
   | { outcome: 'failed'; reason: 'apply_failed'; receipt: Receipt; detail: string };
@@ -1168,10 +1311,21 @@ export declare function resolveStackActions(
   opts?: {
     runtime?: ReadonlySet<RuntimeCap>;
     plan?: InfraPlanArtifact; // of the working spec; offered for apply when it changes something
-    revert?: { targetRevision: number; inversePlanHash?: string };
+    revert?: { targetRevision: number }; // default: back to revertTargetOf(status)
   }
 ): ActionDescriptor[];
 export declare function revertTargetOf(status: InfraStackStatus): number | undefined;
+
+// @agentic-sdk/node — what a surface does around the authority. Neither is authority: a ref
+// they issue meets every gate when it comes back.
+export declare function sealRef<T extends object>(ref: T): T & { readonly seal: string };
+export declare function sealProblem(ref: unknown): string | null; // null: no seal, or it holds
+export declare function stackStatusResult(status: StackStatus): InfraStatusResult;
+export declare function withNextActions(
+  authority: Pick<Authority, 'status'>,
+  ref: ActionRef,
+  result: ExecuteResult
+): ExecuteResult;
 
 // @agentic-sdk/node — the ONLY place execution authority lives
 export interface Authority {
@@ -1324,7 +1478,13 @@ specDigest, changes[{address, fingerprint}]}`. Both halves are needed. The spec 
   revert needs no backing out. The authority never makes a git commit: after a confirmed
   revert the restored spec shows up as a working-tree diff for its owner to commit. There is
   no spec before revision 1, so `targetRevision: 0` is `unsupported`; destroy is a separate
-  future op.
+  future op. The second step is the first ref again with the token: the token is bound to
+  (stack, revert, planHash, stateVersion, targetRevision), so the op names no hash, and a
+  plan that moved in between is shown and asked about again, never run.
+- **A plan of revision N (`infra_plan` with `targetRevision`, revision 2)** restores, plans
+  and puts back the same way, in the stack's lane, and never claims anything. It is how a
+  revert is reviewed without asking for one, and how the plan behind a refusal is read again
+  when the line had no room for it. A read-only server carries it.
 - **`reversible`** is spec-reversible only: a prior revision exists and no change deletes or
   replaces. It is a warning on the confirmation, with the offending addresses in
   `irreversible`; it says nothing about data a deleted resource held.
@@ -1348,7 +1508,7 @@ specDigest, changes[{address, fingerprint}]}`. Both halves are needed. The spec 
 Known limits: liveness is judged on one host, so a state dir shared between machines (NFS, a
 synced folder) is not supported; an interrupt asks once and then waits, so a provider that
 ignores SIGINT holds the stack `in_progress` until someone ends it by hand; a server killed
-between a revert's restore and its plan leaves revision N's spec in the working tree (a spec
+between a restore (a revert's, or a plan of revision N) and its plan leaves revision N's spec in the working tree (a spec
 some revision holds, so nothing is lost and `ae infra drift` says `pending`); files a spec reads
 through `file()`/`templatefile()` are outside the spec digest (their effect still shows in the
 change fingerprints) and outside revert snapshots; a restored `.terraform.lock.hcl` that pins
@@ -1654,23 +1814,31 @@ migrations.
   scans 17 GB eagerly).
 - `ae commands <session-id-or-path> [--limit N] [--subagents] [--failed] [--all-branches] [--json]`
   — normalized `CommandView` + `OutputView` cards with `whatItIs`, `effectiveCwd`, and `risk`.
+  A session is a uri (the only name a subagent's session has), an id, an id prefix or, on
+  the CLI only, a transcript path. A row's index is its place in the session that ran it,
+  so it is the same under every filter.
 - `ae copy-cmd <session-id-or-path> <index-or-id> [--raw] [--stdout]` — copies raw `command` (never
   `label`), sanitized of terminal escapes by default via `pbcopy` (zero shell interpolation).
 - `ae copy-out <session-id-or-path> <index-or-id> [--stream merged|stdout|stderr] [--raw] [--stdout]`
   — resolves full spillover output through `BlobStore` and reports completeness honestly.
 - `ae explain <session-id-or-path> <index-or-id> [--json]` — displays `command`, `whatItIs` +
   source, `effectiveCwd`, `risk`, `chainedSegments`, and resolved `ActionDescriptor[]`.
+  `<index-or-id>` is an index, `=<id>` for an exact id (the way to name an id that is all
+  digits), an id, or an id prefix, in `copy-cmd` and `copy-out` as well.
 - `ae doctor [<path> | --recent N] [--json]` — defaults to `--recent 25`, verifying the line
   conservation equation and reporting unknown/malformed/oversized/adopted-parent tallies.
 
 - `ae infra init --stack <id> --provider terraform|opentofu --spec <dir>` — registers a stack and
   runs the provider's one-time init. The only way a stack comes to exist.
-- `ae infra plan <stack> [--json]` — read-only plan; prints the `planHash`, the state version and
-  the exact apply command.
+- `ae infra plan <stack> [--revision <revision>] [--json]` — read-only plan; prints the
+  `planHash`, the state version and the exact next command. With `--revision` it plans the
+  spec that revision recorded, which is what a revert to it would do, without asking for
+  one; what it prints next is the revert, since that spec is not in the working tree.
 - `ae infra apply <stack> --plan <planHash> --at <stateVersion> [--confirm <token>]` — first call
   re-plans and exits 3 with a confirm token; the second, with the token, applies.
-- `ae infra revert <stack> --to <revision> --at <stateVersion> [--plan <hash> --confirm <token>]`
-  — two steps, same gates as apply.
+- `ae infra revert <stack> --to <revision> --at <stateVersion> [--confirm <token>]` — two
+  steps and the same gates as apply. The second is the first with the token added: there
+  is no `--plan`, because the token is bound to the plan that was shown.
 - `ae infra drift <stack>` — exit 0 in sync, 5 drifted or pending.
 - `ae infra log <stack>` — the ledger: every revision, its op and its outcome. With `--json`,
   the same view `infra.status` returns, not the ledger's own records.
@@ -1681,15 +1849,17 @@ migrations.
   has not claimed a sequence; a claimed apply runs to its outcome, and a repeat asks the
   provider to stop at a safe point.
 
-- `ae serve --stdio [--allow <op>[,<op>...]] [--root <dir>] [--no-read-cache]` — the read verbs
-  and `execute()` over NDJSON for a parent that holds one child open (§3.3.1). Read-only unless
-  spawned with `--allow`. `--no-read-cache` drops the fold cursors kept between reads of one
-  session. Exit codes: 0 end of input, 2 usage, 65 a line that was not the protocol, 70
+- `ae serve --stdio [--allow <op>[,<op>...]] [--root <dir>] [--no-read-cache] [--grease[=N]]`
+  — the read verbs and `execute()` over NDJSON for a parent that holds one child open
+  (§3.3.1). Read-only unless spawned with `--allow`. `--no-read-cache` drops the fold
+  cursors kept between reads of one session. `--grease` is for testing a client: every
+  response carries properties the contract does not have, and refs are sealed over them. Exit codes: 0 end of input, 2 usage, 65 a line that was not the protocol, 70
   internal error, 74 the parent went away, 128 + n stopped by signal n.
 
 - `ae schema` — prints `contract/agentic-1.schema.json` byte for byte, from the binary that
-  speaks it. `ae schema --digest` prints its sha256 as `hello.contract.digest` reports it;
-  `ae schema --revision` prints its revision (1: the first frozen one).
+  speaks it. `ae schema --digest` prints the sha256 of those bytes as `hello.contract.digest`
+  reports it; `ae schema --revision` prints its revision (1 is the first frozen one; this
+  build speaks 2, which only adds to it).
 
 ### 7.3 Mandatory Verification Gates (`node --test`, Zero Test Deps)
 
@@ -1730,9 +1900,15 @@ lines` on every file.
    writes in any test, every `--json` document and every `ExecuteResult` from the authority
    validates strictly; everything the three `resolve*Actions` functions produce is an
    `ActionDescriptor`; a ref taken from a descriptor is a valid request as it stands; every
-   error carries the phase its code implies; an oversized `execute` result loses only `data`;
-   and an unknown property at any depth of a request is `bad_params` before the authority is
-   called. Each of these was checked by breaking the code and watching a test fail. At
+   error carries the phase its code implies; an oversized `execute` result loses `data`,
+   then `actions`, and keeps its token and `planHash`; an unknown property at any depth of a
+   request is `bad_params` before the authority is called; an issued ref with anything
+   changed under its seal is `bad_params` before the authority hears of it, while key order
+   and the spelling of a number are not a change and a ref with the seal taken off is a
+   client-written ref that meets every gate; a transcript holding half a surrogate pair
+   comes out as well-formed Unicode on the wire and in `--json` documents, one unit for one
+   unit; and the linter turns away a grease value and a stability mark on a property. Each
+   of these was checked by breaking the code and watching a test fail. At
    compile time, `conformance.ts` holds every hand-written wire type to the type generated
    from the schema (slice 3b).
 
@@ -1740,8 +1916,9 @@ lines` on every file.
    every recorded response is in the schema strictly, and reads back unchanged; each
    transcript replays exactly against the real binary, and under `--grease` a tolerant read
    of every line equals the recording while each line is greased, tolerantly valid and
-   strictly the contract once the grease is stripped; a greased ref is accepted back and
-   grease beside it is not; `contract/kit/replay.py` passes plain and greased, imports only
+   strictly the contract once the grease is stripped; a greased ref is accepted back
+   whole, refused when a client decoded it into known fields and encoded it again, and
+   grease beside it is not accepted; `contract/kit/replay.py` passes plain and greased, imports only
    the standard library, and fails on a doctored vector, transcript or schema file. Fourteen
    mutants of the grease, reader and server code were each run and each failed a test. A
    machine without `python3` fails the gate unless `AGENTIC_KIT_NO_PYTHON=1` says to skip it.
@@ -1749,13 +1926,24 @@ lines` on every file.
 10. **Coverage and Compatibility Gates (slice 3d):** `pnpm test` is `scripts/test.mjs`: the
     suite, then `scripts/contract-coverage.mjs` over what the suite saw. Every test process
     leaves the names of the definitions it validated real output against; the gate fails
-    when a stable definition was produced by no test (103 of 103 are: by the wire, the
-    `--json` documents, the authority or the `resolve*Actions` functions), or when an
-    experimental one has no conforming golden vector (17 of 17 have). The kit alone also
+    when a stable definition was produced by no test (104 of 104 are: by the wire, the
+    `--json` documents, the authority or the `resolve*Actions` functions), when an
+    experimental one has no conforming golden vector (16 of 16 have), or when an
+    experimental one turned up in anything a server or `ae --json` wrote (none does). The kit alone also
     shows a conforming value of all 120. `contract-compat.test.mjs` holds the schema to every
-    file in `contract/frozen/`, and proves the gate can tell: 10 kinds of addition pass and 33
-    kinds of break are each caught. Nine mutants of the checker and of the closed-union rule,
-    in TypeScript and in the Python kit, each failed a test.
+    file in `contract/frozen/`, byte for byte where it claims the same revision, and proves
+    the gate can tell: 12 kinds of addition pass and 48 kinds of break are each caught, a
+    reworded description and a retyped unpromised definition among them. Nine mutants of the
+    checker and of the closed-union rule, in TypeScript and in the Python kit, each failed a
+    test.
+
+11. **Mutation Check of the Re-cut and Slice 5:** 42 rules of the seal, the reader, the
+    gate, the offer and the confirm flow were broken one at a time in the source. 38 failed
+    a test as the suite stood. Three did not, and each now has a test: an unpromised open
+    enum read through the reader, a `plan_drifted` refusal that lost its `planHash`, and a
+    refused revert further back than the default that was then offered as the default. The
+    last is an equivalent mutant: a plan that ran is never at the current state, so the
+    "not already run" guard on offering an apply cannot be observed.
 
 ### 7.4 Next Sequence Post-Prototype
 
@@ -1854,7 +2042,8 @@ transcript is now a client that writes no ref: it starts from the status and sen
 what each result offers, adding only the token. Found on the way:
 
 - "Send the same ref again with the token" was false for a revert, whose second step had to
-  add `inversePlanHash`: the same ref with the token was asked again for ever. The token is
+  add a hash of the inverse plan to its op: the same ref with the token was asked again for
+  ever. The token is
   now spent on presentation and compared with the fresh plan, so the rule holds for every
   op, and a plan that moved in between is asked about again, never run.
 - A transcript `ignore` of an array element meant a hole in JavaScript and nothing in
@@ -1866,16 +2055,117 @@ what each result offers, adding only the token. Found on the way:
 - `Undo:` after an apply named the sequence before it even when that one had failed. It is
   the revert the result offers.
 
-A second Logos red-team of the re-cut revision 1 came back the same night with four
-blockers that can only be fixed before revision 1 is final (the revert confirm flow, which
-this slice half-fixed in behaviour; unpromised shapes inside promised ones; verbatim being
-unenforceable without a seal; selectors that cannot address what the server hands out) and
-eleven lesser findings. None is folded in yet: revision 1 is not final until they are.
+**The freeze, re-cut again (2026-11-29, branch `slice-3`).** A second Logos red-team, of the
+re-cut revision 1, came back the same night with twenty findings
+(`~/.blackbox/evals/agentic-sdk-logos/2026-11-29-r1-recut-redteam.md`). Four were blockers
+that could only be fixed before revision 1 is final. Nineteen changed something and one was
+turned down. The same edits are in revision 2, which adds only what could not be put in
+revision 1 without a server to issue it.
 
-Next: fold the second red-team into revision 1 and re-cut it, carrying the same edits into
-revision 2; then a greased server that refuses a ref it issued when it comes back without
-its grease; then a `cockpit-svc` provider behind the same `InfraProvider` seam, which needs
-a read-only plan verb in `cockpit-svc` first.
+1. **The revert confirm flow contradicted itself. Accepted.** The op field that carried the
+   inverse plan's hash is deleted: the token is already bound to the plan shown, so a revert
+   is one ref sent twice. The rule now says a token is issued only when the same ref plus
+   the token is the whole next request, and `plan_drifted` carries a plan and no token.
+   Revision 2 adds `ExecuteRefused.planHash` and `OpInfraPlan.targetRevision`, so a plan
+   left out of an oversize refusal can be read again and compared (`ae infra plan
+--revision N`).
+2. **Unpromised shapes sat inside promised responses. Accepted.** The profile says what a
+   reader does with an experimental or unstable value (JSON type and discriminator, nothing
+   inside), the validator and reader in both languages do it, and the gate pins the type of
+   every unpromised definition. The README no longer excuses only `experimental`.
+3. **Verbatim was unenforceable. Accepted.** `ActionRef.seal`, verbatim defined as
+   JSON-value equality with nothing validated inside, and "never from the parts of one it
+   was issued" for the `stale_state` path. One choice of ours: the seal is an unkeyed digest
+   checked by the surface, because what it has to catch is stripping, not forgery (§3.3.2).
+4. **Selectors could not address what the server hands out. Accepted, one part done
+   differently.** A subagent's session is named by its uri, and `=<id>` is an exact id. For
+   the index the finding proposed one space over every command in transcript order. Built
+   instead: an index counts within the session that ran the command, every branch included
+   and subagents left out. A single space would move a parent's indices whenever a subagent
+   wrote a line, and would need every subagent loaded to resolve one; this one never moves
+   and needs no flag to read, since the row names its session.
+5. **Nothing said strings are well-formed Unicode. Accepted.** A rule, and the encoder
+   enforces it on every line and document.
+6. **The revision check and the digest disagreed. Accepted, by comparing bytes.** The digest
+   stays the sha256 of the file. A schema that claims a frozen revision must equal that
+   file byte for byte, and git is told not to convert the directory.
+7. **Normative sentences lived in descriptions the gate let change. Accepted, done
+   differently.** The finding proposed moving each sentence a peer acts on into the rules.
+   Built instead: every description is frozen. Picking the normative sentences is a
+   judgement nobody can check, and the next red-team would find the one that was missed.
+8. **Three unknown-value readings destroyed what they were meant to display. Accepted.**
+   `RefusalCode`, `WireErrorCode` and the failure reason read as `null`: carried as they came.
+9. **`stateVersion` was promised for every mutating op. Accepted.** All three sentences say
+   "a mutating op on a stack".
+10. **`SessionUri` allowed one subagent level and two fragment kinds for ever. Accepted.**
+    Up to four `/sub/` parts, and any fragment kind of 1 to 16 lower-case letters; a reader
+    that does not know a kind still knows the session.
+11. **Required fields a second harness or transport could not fill. Accepted.** `usage` and
+    `cliArgv` are optional; the four token counts, `atMs`, `pid` and `pidStart` are
+    nullable; `pidStart` is opaque.
+12. **Rule wording that was ambiguous and frozen as exact strings. Accepted, each part.** A
+    usable id is defined, may be reused once answered, and is written in digits only; a
+    duplicate gets no response of its own. Input that ends mid-line belongs to the `id:
+null` rule and to no other. "Transport only" is gone, and an op the server was not
+    started to carry is `not_permitted`. A `--json` document is "the definition
+    `x-agentic.documents` names". A `hello` that names a schema must be the first request.
+13. **Grease was false for maps and did not test what it claimed. Accepted in part.** Maps
+    are exempt, `x-grease-` is reserved for values as well as names, and a greased server
+    seals its refs over the grease, so a client that strips a ref now fails. The rule also
+    permits a greased action in a list of actions. The server does not add one yet, because
+    both replayers compare lists position by position and must learn to drop such a member
+    first. Unknown enum values and union members stay with the golden vectors.
+14. **Free strings that will want known values can never get them. Rejected.** `provider`
+    and `surface` stay free strings. They are names an embedder chooses, so a known list
+    would be one implementation's names written into the contract, and no reader should
+    branch on them. Their descriptions say so. The cost is accepted: neither can become an
+    enum later.
+15. **A stability mark on a property was a trap. Accepted.** The profile puts the mark on a
+    definition and nowhere else, and the linter holds the file to it.
+16. **Key-order false positives in the gate. Accepted.** Rows and union members are compared
+    in canonical form.
+17. **The gate's comment promised more than its code about unpromised ops rows. Accepted,
+    by making the comment true.** Such a row stays in the table and may say anything.
+18. **Duplicate discriminators. Accepted.** The profile says no two members pin the same
+    value, and the linter rejects a repeat.
+19. **Underspecified for a second implementation. Two of three accepted.** `stateLabel` has
+    its derivation and an adopt counts as none of add, change or destroy, both in the
+    descriptions. Not changed: a `glance` plan still requires `stack`, `planHash` and
+    `stateVersion`. Every plan the authority returns is exact, nothing produces a glance
+    one, and a summary that cannot fill those fields is not something an apply could name;
+    it would be a new definition.
+20. **The profile against the schema. Accepted.** The pattern rule admits `?` after a group,
+    and the README counts the 15 keywords the profile lists.
+
+Found on the way, by checking this section against the binary on real transcripts:
+
+- A subagent's session row carried the `nativeId` of the session it runs in, so two sessions
+  of one harness shared an id, and its lineage named a parent item that did not exist
+  (`turnId: "unknown"`). The row now carries the agent's own id, and the parent is the tool
+  call that started it, linked from the transcript of the session that made the call, or
+  absent until that call has come back. `LineageSubagent` had been marked experimental
+  while every subagent session served one; it is promised now (`kind`, `agentId`, optional
+  `parent`), and the coverage gate fails on an experimental shape that reaches the wire.
+- A session whose messages reported no token usage showed four zeros. `usage` is absent
+  there, as its description says, and the fixture now has a message that does report usage,
+  which the coverage gate asked for the moment the zeros were gone.
+- Five mutants of these fixes were each run and each failed a test.
+
+Slice-level work the re-cut needed: `ae infra plan --revision N`; the seal where refs are
+issued and where they come back; `revertTargetOf` and the pending revert in what a refusal
+offers; the Python client's reader and validator; every vector and transcript re-cut or
+re-recorded; and the mutation check of §7.3 gate 11.
+
+Not done, and known:
+
+- A third outside read of the re-cut contract. Revision 1 is not published, so it stays a
+  candidate until that read comes back clean; revision 2 is frozen after it.
+- Greased actions (finding 13).
+- A server killed between restoring an earlier spec and planning it leaves that spec in the
+  working tree; drift reports it as pending.
+
+Next: the third read and the freeze of revision 2; then a `cockpit-svc` provider behind the
+same `InfraProvider` seam, which needs a read-only plan verb in `cockpit-svc` first.
 
 1. Ship `core/fold/codex.ts` + `node/codex/{adapter,owner}.ts` (`ordinal === 0`, dual-stream
    `call_id` dedupe, observational `lsof`/IPC probe).
