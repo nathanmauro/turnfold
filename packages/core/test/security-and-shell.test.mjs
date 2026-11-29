@@ -262,37 +262,54 @@ test('Invariant #13 (IaC): riskOf flags imperative infra mutations and resolveIn
   assert.equal(assessCommandRisk('launchctl list').risk, 'read');
 
   // InfraPlanArtifact + resolveInfraActions + static safetyOf()
-  const session = makeSessionFact();
   const plan = {
     kind: 'infra_plan',
     id: 'plan-1',
-    producedBy: { session: session.uri, turnId: 'turn-1', itemId: 'toolu_plan' },
     fidelity: 'exact',
     provider: 'opentofu',
     stack: 'gcp-lab',
-    specPath: 'infra/gcp-lab/main.tf',
-    planHash: 'sha256:deadbeef1234',
+    specPath: 'infra/gcp-lab',
+    planHash: 'hmac-sha256:deadbeef1234',
+    stateVersion: 7,
     summary: { add: 2, change: 1, destroy: 0 },
     changes: [
       { address: 'google_billing_budget.lab', action: 'create' },
       { address: 'google_project_service.bigquery', action: 'create' },
     ],
     reversible: true,
+    irreversible: [],
   };
 
-  const infraActions = resolveInfraActions(session, plan, {
-    stateVersion: 7,
+  const infraActions = resolveInfraActions(plan, {
+    revertTo: 6,
     runtime: new Set(['infra_plan', 'infra_apply', 'infra_revert', 'infra_drift']),
   });
   const byId = new Map(infraActions.map((a) => [a.id, a]));
+  const applyRef = byId.get('infraApply').effect.ref;
 
   assert.equal(safetyOf(byId.get('infraPlan').effect).readOnly, true);
   assert.equal(safetyOf(byId.get('infraDrift').effect).readOnly, true);
   assert.equal(safetyOf(byId.get('infraApply').effect).requiresConfirmation, true);
   assert.equal(safetyOf(byId.get('infraApply').effect).destructive, true);
-  assert.equal(byId.get('infraApply').effect.ref.planHash, 'sha256:deadbeef1234');
-  assert.equal(byId.get('infraApply').effect.ref.stateVersion, 7);
   assert.equal(safetyOf(byId.get('infraRevert').effect).requiresConfirmation, true);
+
+  // Apply binds the plan hash and the ledger sequence, and names the stack, not a path.
+  assert.deepEqual(applyRef.op, { op: 'infra_apply', planHash: 'hmac-sha256:deadbeef1234' });
+  assert.deepEqual(applyRef.target, { stack: 'gcp-lab' });
+  assert.equal(applyRef.stateVersion, 7);
+  assert.equal(applyRef.subject, 'infra://stack/gcp-lab');
+  assert.equal(byId.get('infraRevert').effect.ref.op.targetRevision, 6);
+
+  // No descriptor advertises a raw provider binary: every argv goes through `ae infra`.
+  for (const action of infraActions) {
+    assert.deepEqual(action.effect.cliArgv.slice(0, 2), ['ae', 'infra']);
+  }
+
+  // Without a revision to go back to, no revert is offered.
+  assert.equal(
+    resolveInfraActions(plan).some((a) => a.id === 'infraRevert'),
+    false
+  );
 });
 
 test('projectOutput cuts safely on UTF-16 surrogate pairs and never fabricates stderr on merged streams', () => {

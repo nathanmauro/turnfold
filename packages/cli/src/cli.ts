@@ -19,6 +19,9 @@ import {
   type LoadedClaudeSession,
   copyToClipboard,
 } from '@agentic-sdk/node';
+import { INFRA_USAGE, runInfraCli } from './infra.js';
+
+export { runInfraCli } from './infra.js';
 
 export interface CliIo {
   stdout(text: string): void;
@@ -182,6 +185,9 @@ function printUsage(io: CliIo): void {
     '  ae copy-out <session-id-or-path> <index-or-id> [--stream merged|stdout|stderr] [--raw] [--stdout]',
     '  ae explain <session-id-or-path> <index-or-id> [--json]',
     '  ae doctor [<path> | --recent N] [--json]',
+    '',
+    'Infrastructure (plan, apply, revert, drift; never imperative):',
+    ...INFRA_USAGE,
   ];
 
   io.stdout(`${lines.join('\n')}\n`);
@@ -583,8 +589,17 @@ export function runCli(argv: readonly string[], io: CliIo = DEFAULT_IO): number 
   }
 }
 
+/** Entry point for every `ae` verb. The infra verbs are async; the read verbs are not. */
+export async function main(argv: readonly string[], io: CliIo = DEFAULT_IO): Promise<number> {
+  if (argv[0] === 'infra') {
+    return runInfraCli(argv.slice(1), io);
+  }
+
+  return runCli(argv, io);
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const code = runCli(process.argv.slice(2));
+  const code = await main(process.argv.slice(2));
 
   process.exit(code);
 }

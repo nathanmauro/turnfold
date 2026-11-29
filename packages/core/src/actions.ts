@@ -7,8 +7,10 @@ import type {
   SessionFact,
   SessionUri,
   SlotUri,
+  StackUri,
 } from './model.js';
 import { redactForEgress, sanitizeDisplayText } from './sanitize.js';
+import { makeStackUri } from './uri.js';
 import type { CommandView, OutputView } from './view.js';
 
 export type ActionId =
@@ -66,7 +68,14 @@ export type RefusalCode =
   | 'unsupported'
   | 'no_output'
   | 'missing_surface_cap'
-  | 'plan_hash_mismatch'
+  // The target's state moved since the ref was made (for a stack: another apply landed).
+  | 'stale_state'
+  // A fresh plan no longer matches the bound planHash: the spec or the live state changed.
+  | 'plan_drifted'
+  // The working spec has edits no ledger revision holds, so a revert would lose them.
+  | 'spec_dirty'
+  // The provider could not produce a plan. Nothing was changed.
+  | 'plan_failed'
   | 'imperative_infra_mutation';
 
 export interface Safety {
@@ -89,46 +98,43 @@ export type Op =
   | { readonly op: 'resume' }
   | { readonly op: 'fork'; readonly fromTurnId?: string }
   | { readonly op: 'diff' }
-  | {
-      readonly op: 'infra_plan';
-      readonly provider: string;
-      readonly stack: string;
-      readonly specPath: string;
-    }
-  | {
-      readonly op: 'infra_apply';
-      readonly provider: string;
-      readonly stack: string;
-      readonly specPath: string;
-      readonly planHash: string;
-    }
+  // The stack lives on the target; provider and spec root never cross the wire.
+  | { readonly op: 'infra_plan' }
+  | { readonly op: 'infra_apply'; readonly planHash: string }
   | {
       readonly op: 'infra_revert';
-      readonly provider: string;
-      readonly stack: string;
-      readonly specPath: string;
-      readonly targetRevision: string;
-      readonly planHash?: string;
+      /** Ledger revision whose spec the stack converges to. */
+      readonly targetRevision: number;
+      /** Hash of the plan the first revert step returned; absent on that first step. */
+      readonly inversePlanHash?: string;
     }
-  | {
-      readonly op: 'infra_drift';
-      readonly provider: string;
-      readonly stack: string;
-      readonly specPath: string;
-    };
+  | { readonly op: 'infra_drift' };
 
 export type InvokeTarget =
   | { readonly slot: SlotUri; readonly expectSession: SessionUri; readonly epoch: number }
-  | { readonly session: SessionUri };
+  | { readonly session: SessionUri }
+  | { readonly stack: string };
 
-/** Wire-safe invocation reference. Authority re-resolves and recomputes safety server-side. */
+export type ActionSubject = ItemRef | SessionUri | StackUri;
+
+/**
+ * Wire-safe invocation reference. The authority re-resolves the target and recomputes safety
+ * server-side; nothing here is trusted beyond naming what the caller wants.
+ */
 export interface ActionRef {
   readonly actionId: ActionId;
-  readonly subject: ItemRef | SessionUri;
+  readonly subject: ActionSubject;
+  readonly target: InvokeTarget;
+  readonly op: Op;
+  /**
+   * Version of the target's authority-owned state the caller saw: the fold version for a
+   * session, the ledger sequence for a stack.
+   */
   readonly stateVersion: number;
-  readonly approvalItemId?: string;
-  readonly planHash?: string;
+  /** Display tag for deduping buttons. The authority never compares it. */
   readonly argsHash: string;
+  /** Server-issued, single-use. Proves that what was confirmed is what runs. */
+  readonly confirmToken?: string;
 }
 
 export type ActionEffect =
@@ -158,8 +164,6 @@ export type ActionEffect =
   | {
       readonly kind: 'invoke';
       readonly ref: ActionRef;
-      readonly target: InvokeTarget;
-      readonly op: Op;
       readonly cliArgv: readonly string[];
     };
 
@@ -169,10 +173,51 @@ export type ActionAvailability =
 export interface ActionDescriptor {
   readonly id: ActionId;
   readonly label: string;
-  readonly subject: ItemRef | SessionUri;
+  readonly subject: ActionSubject;
   readonly availability: ActionAvailability;
   readonly effect: ActionEffect;
 }
+
+export type SendReceipt =
+  | { readonly status: 'delivered'; readonly prompt: ItemRef }
+  | { readonly status: 'queued' }
+  | { readonly status: 'unconfirmed'; readonly sendId: string };
+
+/** Proof that the authority claimed ledger sequence `seq` and ran the provider. */
+export interface InfraReceipt {
+  readonly status: 'applied' | 'apply_failed';
+  readonly stack: string;
+  readonly seq: number;
+  readonly kind: 'apply' | 'revert';
+  readonly planHash: string;
+}
+
+export type Receipt = SendReceipt | InfraReceipt;
+
+/** Nothing was claimed and nothing ran. A refusal never carries a receipt. */
+export interface ExecuteRefusal {
+  readonly ok: false;
+  readonly reason: RefusalCode;
+  readonly confirmToken?: string;
+  readonly detail?: string;
+  readonly data?: unknown;
+}
+
+/**
+ * The authority claimed a ledger sequence and the provider then failed. Some resources may
+ * have changed, which is why this is not a refusal and always carries a receipt.
+ */
+export interface ExecuteApplyFailure {
+  readonly ok: false;
+  readonly reason: 'apply_failed';
+  readonly receipt: InfraReceipt;
+  readonly detail: string;
+}
+
+export type ExecuteResult =
+  | { readonly ok: true; readonly receipt?: Receipt; readonly data?: unknown }
+  | ExecuteRefusal
+  | ExecuteApplyFailure;
 
 /** Deterministic non-cryptographic FNV-1a 32-bit hex tag for ActionRef args binding. */
 function hashArgs(input: string): string {
@@ -219,8 +264,16 @@ export function safetyOf(effect: ActionEffect): Safety {
       };
 
     case 'invoke': {
-      switch (effect.op.op) {
+      switch (effect.ref.op.op) {
         case 'diff':
+          return {
+            readOnly: true,
+            destructive: false,
+            idempotent: true,
+            requiresConfirmation: false,
+            sideEffect: 'none',
+          };
+        // Read-only for the infrastructure, but a plan runs provider binaries.
         case 'infra_plan':
         case 'infra_drift':
           return {
@@ -228,7 +281,7 @@ export function safetyOf(effect: ActionEffect): Safety {
             destructive: false,
             idempotent: true,
             requiresConfirmation: false,
-            sideEffect: 'none',
+            sideEffect: 'process_exec',
           };
         case 'send':
           return {
@@ -490,11 +543,11 @@ export function resolveSessionActions(
         ref: {
           actionId: 'send',
           subject: session.uri,
+          target,
+          op: sendOp,
           stateVersion,
           argsHash: hashArgs(JSON.stringify(sendOp)),
         },
-        target,
-        op: sendOp,
         cliArgv: ['ae', 'send', session.nativeId],
       },
     });
@@ -511,11 +564,11 @@ export function resolveSessionActions(
         ref: {
           actionId: 'interrupt',
           subject: session.uri,
+          target,
+          op: interruptOp,
           stateVersion,
           argsHash: hashArgs(JSON.stringify(interruptOp)),
         },
-        target,
-        op: interruptOp,
         cliArgv: ['ae', 'interrupt', session.nativeId],
       },
     });
@@ -533,11 +586,11 @@ export function resolveSessionActions(
       ref: {
         actionId: 'resume',
         subject: session.uri,
+        target: { session: session.uri },
+        op: resumeOp,
         stateVersion,
         argsHash: hashArgs(JSON.stringify(resumeOp)),
       },
-      target: { session: session.uri },
-      op: resumeOp,
       cliArgv: resumeArgvFor(session),
     },
   });
@@ -554,11 +607,11 @@ export function resolveSessionActions(
       ref: {
         actionId: 'fork',
         subject: session.uri,
+        target: { session: session.uri },
+        op: forkOp,
         stateVersion,
         argsHash: hashArgs(JSON.stringify(forkOp)),
       },
-      target: { session: session.uri },
-      op: forkOp,
       cliArgv: forkArgvFor(session),
     },
   });
@@ -567,148 +620,94 @@ export function resolveSessionActions(
 }
 
 export interface ResolveInfraActionsOptions {
-  readonly stateVersion?: number;
-  readonly targetRevision?: string;
   readonly runtime?: ReadonlySet<RuntimeCap>;
+  /** Ledger revision to offer as the revert target. Without it no revert action is offered. */
+  readonly revertTo?: number;
+}
+
+function infraRef(actionId: ActionId, plan: InfraPlanArtifact, op: Op): ActionRef {
+  const target: InvokeTarget = { stack: plan.stack };
+
+  return {
+    actionId,
+    subject: makeStackUri(plan.stack),
+    target,
+    op,
+    stateVersion: plan.stateVersion,
+    argsHash: hashArgs(JSON.stringify({ target, op })),
+  };
 }
 
 /**
- * Resolves declarative Infrastructure-as-Code actions (Invariant #13) bound strictly
- * to the plan's exact `planHash` and `stateVersion`.
+ * Resolves the Infrastructure-as-Code actions (Invariant #13) for one plan. Apply binds the
+ * plan's exact `planHash` and `stateVersion`. Every `cliArgv` goes through `ae infra`, never a
+ * raw provider binary: advertising the imperative bypass would contradict the invariant.
  */
 export function resolveInfraActions(
-  session: SessionFact,
   plan: InfraPlanArtifact,
   opts: ResolveInfraActionsOptions = {}
 ): ActionDescriptor[] {
   const runtime = opts.runtime ?? new Set<RuntimeCap>();
-  const stateVersion = opts.stateVersion ?? 0;
-  const target: InvokeTarget = { session: session.uri };
-  const subject = plan.producedBy;
+  const subject = makeStackUri(plan.stack);
+  const at = String(plan.stateVersion);
 
-  const planOp: Op = {
-    op: 'infra_plan',
-    provider: plan.provider,
-    stack: plan.stack,
-    specPath: plan.specPath,
-  };
-  const applyOp: Op = {
-    op: 'infra_apply',
-    provider: plan.provider,
-    stack: plan.stack,
-    specPath: plan.specPath,
-    planHash: plan.planHash,
-  };
-  const revertOp: Op = {
-    op: 'infra_revert',
-    provider: plan.provider,
-    stack: plan.stack,
-    specPath: plan.specPath,
-    targetRevision: opts.targetRevision ?? 'HEAD~1',
-    planHash: plan.planHash,
-  };
-  const driftOp: Op = {
-    op: 'infra_drift',
-    provider: plan.provider,
-    stack: plan.stack,
-    specPath: plan.specPath,
-  };
+  const availabilityFor = (cap: RuntimeCap): ActionAvailability =>
+    runtime.has(cap) ? { ok: true } : { ok: false, reason: 'unsupported' };
 
-  return [
+  const actions: ActionDescriptor[] = [
     {
       id: 'infraPlan',
       label: `Plan ${plan.stack}`,
       subject,
-      availability: runtime.has('infra_plan') ? { ok: true } : { ok: false, reason: 'unsupported' },
+      availability: availabilityFor('infra_plan'),
       effect: {
         kind: 'invoke',
-        ref: {
-          actionId: 'infraPlan',
-          subject,
-          stateVersion,
-          argsHash: hashArgs(JSON.stringify(planOp)),
-        },
-        target,
-        op: planOp,
-        cliArgv:
-          plan.provider === 'cockpit-svc'
-            ? ['cockpit-svc', 'plan', plan.stack]
-            : [plan.provider === 'terraform' ? 'terraform' : 'tofu', 'plan'],
+        ref: infraRef('infraPlan', plan, { op: 'infra_plan' }),
+        cliArgv: ['ae', 'infra', 'plan', plan.stack],
       },
     },
     {
       id: 'infraApply',
       label: `Apply ${plan.stack} (+${plan.summary.add} ~${plan.summary.change} -${plan.summary.destroy})`,
       subject,
-      availability: runtime.has('infra_apply')
-        ? { ok: true }
-        : { ok: false, reason: 'unsupported' },
+      availability: availabilityFor('infra_apply'),
       effect: {
         kind: 'invoke',
-        ref: {
-          actionId: 'infraApply',
-          subject,
-          stateVersion,
-          planHash: plan.planHash,
-          argsHash: hashArgs(JSON.stringify(applyOp)),
-        },
-        target,
-        op: applyOp,
-        cliArgv:
-          plan.provider === 'cockpit-svc'
-            ? ['cockpit-svc', 'up', plan.stack]
-            : [plan.provider === 'terraform' ? 'terraform' : 'tofu', 'apply', plan.planHash],
-      },
-    },
-    {
-      id: 'infraRevert',
-      label: `Revert ${plan.stack}`,
-      subject,
-      availability:
-        runtime.has('infra_revert') && plan.reversible
-          ? { ok: true }
-          : { ok: false, reason: 'unsupported' },
-      effect: {
-        kind: 'invoke',
-        ref: {
-          actionId: 'infraRevert',
-          subject,
-          stateVersion,
-          planHash: plan.planHash,
-          argsHash: hashArgs(JSON.stringify(revertOp)),
-        },
-        target,
-        op: revertOp,
-        cliArgv:
-          plan.provider === 'cockpit-svc'
-            ? ['cockpit-svc', 'down', plan.stack]
-            : [plan.provider === 'terraform' ? 'terraform' : 'tofu', 'apply', '-revert'],
-      },
-    },
-    {
-      id: 'infraDrift',
-      label: `Check drift for ${plan.stack}`,
-      subject,
-      availability: runtime.has('infra_drift')
-        ? { ok: true }
-        : { ok: false, reason: 'unsupported' },
-      effect: {
-        kind: 'invoke',
-        ref: {
-          actionId: 'infraDrift',
-          subject,
-          stateVersion,
-          argsHash: hashArgs(JSON.stringify(driftOp)),
-        },
-        target,
-        op: driftOp,
-        cliArgv:
-          plan.provider === 'cockpit-svc'
-            ? ['cockpit-svc', 'ls']
-            : [plan.provider === 'terraform' ? 'terraform' : 'tofu', 'plan', '-detailed-exitcode'],
+        ref: infraRef('infraApply', plan, { op: 'infra_apply', planHash: plan.planHash }),
+        cliArgv: ['ae', 'infra', 'apply', plan.stack, '--plan', plan.planHash, '--at', at],
       },
     },
   ];
+
+  if (opts.revertTo !== undefined) {
+    const revision = opts.revertTo;
+
+    actions.push({
+      id: 'infraRevert',
+      label: `Revert ${plan.stack} to revision ${revision}`,
+      subject,
+      availability: availabilityFor('infra_revert'),
+      effect: {
+        kind: 'invoke',
+        ref: infraRef('infraRevert', plan, { op: 'infra_revert', targetRevision: revision }),
+        cliArgv: ['ae', 'infra', 'revert', plan.stack, '--to', String(revision), '--at', at],
+      },
+    });
+  }
+
+  actions.push({
+    id: 'infraDrift',
+    label: `Check drift for ${plan.stack}`,
+    subject,
+    availability: availabilityFor('infra_drift'),
+    effect: {
+      kind: 'invoke',
+      ref: infraRef('infraDrift', plan, { op: 'infra_drift' }),
+      cliArgv: ['ae', 'infra', 'drift', plan.stack],
+    },
+  });
+
+  return actions;
 }
 
 export interface LocalActionHost {

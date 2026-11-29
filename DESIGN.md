@@ -402,25 +402,26 @@ export interface FileLocation {
   endLine?: number;
 }
 
-export interface InfraChangeEntry {
+export interface InfraPlanChange {
   address: string;
   action: 'create' | 'update' | 'delete' | 'replace' | 'adopt';
-  summary?: string;
+  summary?: string; // names what changes, never a value
 }
 
 export interface InfraPlanArtifact {
   kind: 'infra_plan';
   id: string;
-  producedBy: ItemRef;
+  producedBy?: ItemRef; // absent when `ae infra plan` made it, not a transcript item
   fidelity: 'exact' | 'glance';
   provider: 'opentofu' | 'terraform' | 'cockpit-svc' | string;
   stack: string;
-  specPath: string;
-  planHash: string; // bound into infraApply ActionRef to reject stale/drifted plans
+  specPath: string; // display only; the authority resolves the spec root from its registry
+  planHash: string; // bound into the infra_apply op to reject stale/drifted plans
+  stateVersion: number; // ledger sequence of the stack when planned; apply binds it too
   summary: { add: number; change: number; destroy: number };
-  changes: InfraChangeEntry[];
-  reversible: boolean;
-  planHandle?: BlobHandle;
+  changes: InfraPlanChange[];
+  reversible: boolean; // spec-reversible: a prior revision exists and nothing is deleted
+  irreversible: string[]; // addresses whose delete/replace makes it not reversible
 }
 
 export type Artifact =
@@ -744,25 +745,26 @@ export type Op =
   | { op: 'diff'; scope: 'session_patches' | 'worktree' }
   | { op: 'resume'; prompt?: string }
   | { op: 'fork'; fromTurnId?: string }
-  | { op: 'infra_plan'; provider: string; stack: string; specPath: string }
-  | { op: 'infra_apply'; stack: string; planHash: string }
-  | { op: 'infra_revert'; stack: string; targetRevision?: string; inversePlanHash?: string }
-  | { op: 'infra_drift'; provider: string; stack: string; specPath: string };
+  // One home per fact: the stack is on the target, the hash and revision are on the op.
+  // Provider and spec path never cross the wire (§3.6.1).
+  | { op: 'infra_plan' }
+  | { op: 'infra_apply'; planHash: string }
+  | { op: 'infra_revert'; targetRevision: number; inversePlanHash?: string }
+  | { op: 'infra_drift' };
 
 export type InvokeTarget =
   | { slot: SlotUri; expectSession: SessionUri; epoch: number } // send, interrupt, approve
   | { session: SessionUri } // diff, resume, fork
-  | { stack: string; specPath: string }; // infraPlan/Apply/Revert/Drift
+  | { stack: string }; // infraPlan/Apply/Revert/Drift; a registered stack id, never a path
 
 // Wire-safe mutation reference — safety is NEVER trusted from the client (C2)
 export interface ActionRef {
   actionId: ActionId;
-  subject: ItemRef | SessionUri;
+  subject: ItemRef | SessionUri | StackUri; // StackUri = `infra://stack/<id>`
   target: InvokeTarget;
   op: Op;
-  stateVersion: number;
-  argsHash: string;
-  planHash?: string; // required for infraApply; server rejects stale/drifted plans
+  stateVersion: number; // version of the target's authority-owned state (ledger seq for a stack)
+  argsHash: string; // display tag only; the authority never compares it
   confirmToken?: string; // server-issued one-time token for destructive ops
 }
 
@@ -787,8 +789,10 @@ export type RefusalCode =
   | 'prompt_open'
   | 'composer_dirty'
   | 'needs_confirmation'
-  | 'stale_state'
-  | 'plan_drifted'
+  | 'stale_state' // another apply landed since the ref was made
+  | 'plan_drifted' // a fresh plan no longer matches the bound planHash
+  | 'spec_dirty' // a revert would overwrite spec edits no revision holds
+  | 'plan_failed' // the provider could not plan; nothing changed
   | 'unsupported';
 
 export interface ActionDescriptor {
@@ -802,8 +806,19 @@ export interface ActionDescriptor {
 export type Receipt =
   | { status: 'delivered'; prompt: ItemRef }
   | { status: 'queued' }
-  | { status: 'unconfirmed'; sendId: string };
+  | { status: 'unconfirmed'; sendId: string }
+  | InfraReceipt;
 
+export interface InfraReceipt {
+  status: 'applied' | 'apply_failed';
+  stack: string;
+  seq: number; // the ledger sequence the authority claimed
+  kind: 'apply' | 'revert';
+  planHash: string;
+}
+
+// A refusal never carries a receipt: nothing was claimed and nothing ran. Once a ledger
+// sequence is claimed the result always carries one, including when the provider fails.
 export type ExecuteResult =
   | { ok: true; receipt?: Receipt; data?: unknown }
   | {
@@ -812,7 +827,9 @@ export type ExecuteResult =
       successorUri?: SessionUri;
       confirmToken?: string;
       detail?: string;
-    };
+      data?: unknown; // e.g. the plan as it is now, on plan_drifted / needs_confirmation
+    }
+  | { ok: false; reason: 'apply_failed'; receipt: InfraReceipt; detail: string };
 
 export declare function safetyOf(effect: ActionEffect): Safety; // static lookup table
 export declare function resolveActions(ctx: {
@@ -876,10 +893,73 @@ desired-state specs with first-class **plan, apply, revert, and drift** operatio
 
 | ActionId          | `Op`                 | Safety (`safetyOf`)                                                  | Contract & Guardrail                                                                                                                                                                                                                                                       |
 | :---------------- | :------------------- | :------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **`infraPlan`**   | `op: 'infra_plan'`   | `readOnly: true`, `idempotent: true`                                 | Diffs declarative desired spec against observed live state. Emits `InfraPlanArtifact` (`provider`, `stack`, `specPath`, `planHash`, `summary: { add, change, destroy }`, `changes`, `reversible`).                                                                         |
+| **`infraPlan`**   | `op: 'infra_plan'`   | `readOnly: true`, `idempotent: true`, `sideEffect: 'process_exec'`   | Diffs declarative desired spec against observed live state. Emits `InfraPlanArtifact` (`provider`, `stack`, `specPath`, `planHash`, `stateVersion`, `summary: { add, change, destroy }`, `changes`, `reversible`, `irreversible`).                                         |
 | **`infraApply`**  | `op: 'infra_apply'`  | `readOnly: false`, `destructive: true`, `requiresConfirmation: true` | **Fail-closed:** `ActionRef` binds exact `planHash` + `stateVersion` (plus server-issued one-time `confirmToken`). If live state or the spec changed since planning, `@agentic-sdk/node` refuses with `plan_drifted` / `stale_state` rather than applying a surprise diff. |
-| **`infraRevert`** | `op: 'infra_revert'` | `readOnly: false`, `destructive: true`, `requiresConfirmation: true` | First-class undo/rollback to a previous spec revision or inverse plan, keeping every infrastructure mutation reversible by default.                                                                                                                                        |
+| **`infraRevert`** | `op: 'infra_revert'` | `readOnly: false`, `destructive: true`, `requiresConfirmation: true` | First-class undo: converge live state to the spec of ledger revision N. Step 1 restores that spec and returns the plan plus a `confirmToken`; step 2 applies it through the same gates as `infraApply`. A revert is itself a new forward revision.                         |
 | **`infraDrift`**  | `op: 'infra_drift'`  | `readOnly: true`, `idempotent: true`                                 | Compares declared desired spec against live observed state and surfaces out-of-band or imperative drift before the next plan/apply.                                                                                                                                        |
+
+#### 3.6.1 The Authority Gate Pipeline (as built, slice 1)
+
+`execute(ActionRef)` in `@agentic-sdk/node` (`src/authority/execute.ts`) is the one place a
+mutation can happen. Slice 1 implements it for the four infra ops; session ops (`send`,
+`approve`, `resume`, ...) refuse `unsupported` until their own slices. Every mutating op runs the
+same gates, in this order:
+
+| Gate | Check                                                                                                                                                              | Refusal                                |
+| :--- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------- | :------------------------------------- |
+| G1   | The stack is registered server-side (`ae infra init`). The wire names a stack id, never a provider or path.                                                        | `unsupported`                          |
+| G2   | No other writer is mid-apply. A writer that died mid-apply gets an `unknown` outcome recorded first.                                                               | `owned_elsewhere`                      |
+| G3   | `ref.stateVersion` equals the sequence of the last ledger intent (not the last success: failed and crashed applies move live state too).                           | `stale_state`                          |
+| G4   | A presented `confirmToken` is consumed (unlinked) before anything else, so it is spent whatever happens next.                                                      | (falls to G5)                          |
+| G5   | Plan again, with the spec digest read before and after the provider runs. The fresh `planHash` must equal the one in the op. A stored plan file is never trusted.  | `plan_drifted` + the plan as it is now |
+| G6   | An empty plan returns `ok` and leaves no ledger record. Without a valid token for exactly this (stack, op kind, planHash, stateVersion, targetRevision), mint one. | `needs_confirmation` + `confirmToken`  |
+| C    | Snapshot the spec, then create `ledger/<seq>.intent.json` exclusively.                                                                                             | `stale_state`                          |
+| A    | `provider.apply(handle)`: exactly the planned change set, or fail.                                                                                                 | `apply_failed` + receipt               |
+| O    | Create `ledger/<seq>.outcome.json` (`applied` or `failed`).                                                                                                        |                                        |
+
+- **`planHash`** is an HMAC-SHA256, under a per-stack 0600 key, of `{provider, stack,
+specDigest, changes[{address, fingerprint}]}`. Both halves are needed. The spec digest
+  (length-prefixed path and bytes of every spec file) sees edits that produce no resource diff
+  yet. The change fingerprints (sha256 of each unredacted change, `before` state and unknown
+  markers included) see live state and `TF_VAR_*` moving under an unchanged spec. Real secret
+  values are hashed, never displayed; the HMAC keeps the hash from being a guessing oracle.
+- **The exclusively created intent record is the lock, the write-ahead log and the version bump
+  in one.** There is no lock file and no timeout. An intent with no outcome whose writer is gone
+  (pid plus process start time) is `in_doubt`; old refs are already stale, and the next plan
+  diffs against live state, so it is true by construction.
+- **What the confirm token proves:** that what was confirmed is what runs. It does not prove a
+  human was present; that is the surface's job. There is no `--yes` and no `-auto-approve`.
+- **Revert means "converge to the spec of revision N", not "undo apply N+1":** out-of-band
+  changes make an inverse delta unknowable. The spec of every revision is snapshotted
+  (content-addressed) into the intent before the apply runs. Step 1 writes revision N's files
+  back into the spec root, refusing `spec_dirty` unless some revision already holds the working
+  spec. The authority never makes a git commit: the restored spec shows up as a working-tree
+  diff for its owner to commit. A declined revert is backed out by reverting to the head
+  revision. There is no spec before revision 1, so `targetRevision: 0` is `unsupported`;
+  destroy is a separate future op.
+- **`reversible`** is spec-reversible only: a prior revision exists and no change deletes or
+  replaces. It is a warning on the confirmation, with the offending addresses in
+  `irreversible`; it says nothing about data a deleted resource held.
+- **Drift vs pending:** a non-empty plan is `drifted` only when the working spec is the one
+  last applied. Otherwise it is `pending`, the owner's own unapplied edit.
+- **`InfraProvider` seam** (`src/infra/provider.ts`): `specFiles`, `plan`, `apply(handle)`,
+  `discard`, optional `init`. Drift and revert are not provider verbs; the authority composes
+  them from `plan`, `apply` and the ledger, so no provider can define undo as teardown. The
+  Terraform/OpenTofu provider drives saved plan files (`plan -out`, `show -json`,
+  `apply <planfile>`) with `TF_CLI_ARGS*` and `TF_WORKSPACE` stripped. Its spec allowlist is
+  `*.tf`, `*.tf.json`, `*.tfvars[.json]` and `.terraform.lock.hcl`; state files and
+  `.terraform/` are never snapshotted or restored.
+- **State on disk:** `$AGENTIC_STATE_DIR` (default `~/.agentic/state`) `/infra/<stack>/`
+  holds `stack.json`, `hmac.key`, `confirm.json` (one outstanding token), `ledger/` and `blobs/`.
+- **Action descriptors** (`resolveInfraActions`) carry `cliArgv` of `['ae','infra',...]`, never
+  a raw `terraform` or `cockpit-svc` argv: advertising the imperative bypass would contradict
+  Invariant #13.
+
+Known limits of slice 1: files a spec reads through `file()`/`templatefile()` are outside the
+spec digest (their effect still shows in the change fingerprints) and outside revert snapshots;
+a restored `.terraform.lock.hcl` that pins different provider versions needs a fresh
+`ae infra init`; `cockpit-svc` has no provider yet (its CLI has no plan verb); `riskOf()` still
+classifies `ae infra ...` as `unknown`.
 
 **`riskOf()` Guardrails for Imperative Infrastructure Mutations:**
 Because existing harnesses still run shell tools, `riskOf(command)` in `@agentic-sdk/core/shell.ts`
@@ -898,8 +978,8 @@ explicitly detects imperative infrastructure mutations and marks them `destructi
 1. **GCP Lab (`t22n`, Terraform / OpenTofu):** Cloud billing budgets, API enablement (BigQuery,
    Cloud Billing Budget), per-query BigQuery quotas, datasets, and DNS records are declared in HCL
    and driven through the 4-verb lifecycle (`tofu plan -out=<planfile>` → `InfraPlanArtifact` →
-   `planHash`-bound `tofu apply <planfile>` → git revert commit + apply for `infraRevert` →
-   `tofu plan -detailed-exitcode` for `infraDrift`) instead of ad-hoc `gcloud` / `bq` commands.
+   `planHash`-bound `tofu apply <planfile>` → ledger-revision restore + plan + apply for
+   `infraRevert` → a fresh plan for `infraDrift`) instead of ad-hoc `gcloud` / `bq` commands.
 2. **`cockpit-svc` Server Manager (`t226`, `launchd` + ports):** One desired-state JSON spec per
    service under `~/.config/cockpit/svc/`, reconciled via `reconcile(spec, observed)` with a
    deterministic port/Tailscale allocator and `launchd` ownership (`cockpit-svc up`, `down`, `ls`,
@@ -1119,8 +1199,11 @@ migrations.
     │       src/fold/{events,envelope,claude}.ts
     ├── node/                 # @agentic-sdk/node — Node >=24 stdlib only
     │   └── src/{tail,blob,claude,clipboard,index}.ts
+    │       src/authority/execute.ts                 # the gate pipeline (§3.6.1)
+    │       src/infra/{provider,terraform,ledger,stack,confirm,planhash}.ts
     └── cli/                  # @agentic-sdk/cli — `ae` binary ("schema": "agentic/1")
         └── src/cli.ts        # sessions | commands | copy-cmd | copy-out | explain | doctor
+            src/infra.ts      # infra init | plan | apply | revert | drift | log
 ```
 
 ### 7.2 Prototype CLI Surface (`ae`)
@@ -1137,6 +1220,19 @@ migrations.
   source, `effectiveCwd`, `risk`, `chainedSegments`, and resolved `ActionDescriptor[]`.
 - `ae doctor [<path> | --recent N] [--json]` — defaults to `--recent 25`, verifying the line
   conservation equation and reporting unknown/malformed/oversized/adopted-parent tallies.
+
+- `ae infra init --stack <id> --provider terraform|opentofu --spec <dir>` — registers a stack and
+  runs the provider's one-time init. The only way a stack comes to exist.
+- `ae infra plan <stack> [--json]` — read-only plan; prints the `planHash`, the state version and
+  the exact apply command.
+- `ae infra apply <stack> --plan <planHash> --at <stateVersion> [--confirm <token>]` — first call
+  re-plans and exits 3 with a confirm token; the second, with the token, applies.
+- `ae infra revert <stack> --to <revision> --at <stateVersion> [--plan <hash> --confirm <token>]`
+  — two steps, same gates as apply.
+- `ae infra drift <stack>` — exit 0 in sync, 5 drifted or pending.
+- `ae infra log <stack>` — the ledger: every revision, its kind and its outcome.
+- Exit codes for `ae infra`: 0 ok, 1 error or failed apply, 2 usage, 3 needs confirmation,
+  4 refused, 5 not in sync.
 
 ### 7.3 Seven Mandatory Verification Gates (`node --test`, Zero Test Deps)
 
@@ -1171,6 +1267,15 @@ lines` on every file.
    `ae doctor --recent 25`.
 
 ### 7.4 Next Sequence Post-Prototype
+
+**Slice 1 (2026-11-28, branch `slice-1`): the execution authority.** `execute(ActionRef)` with
+the gate pipeline of §3.6.1, the infra lifecycle on a real Terraform/OpenTofu provider, and
+`ae infra`. It came before the items below because every write verb in this design goes through
+`execute()`, and it was the only empty box on the path Invariant #13 runs through.
+
+Next slice: `ae serve --stdio` (item 2), carrying `execute()` over NDJSON so a surface other
+than the CLI can drive plan/confirm/apply; then a `cockpit-svc` provider behind the same
+`InfraProvider` seam, which needs a read-only plan verb in `cockpit-svc` first.
 
 1. Ship `core/fold/codex.ts` + `node/codex/{adapter,owner}.ts` (`ordinal === 0`, dual-stream
    `call_id` dedupe, observational `lsof`/IPC probe).

@@ -1,0 +1,117 @@
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { canonicalJson, fingerprintChange } from '../../dist/index.js';
+
+/**
+ * A file-backed InfraProvider for tests. The spec is `spec.json` ({ files: { name: content } })
+ * and the "infrastructure" is a directory of files. It is file-backed, not in-memory, so that
+ * several processes can race on it and a child can crash mid-apply.
+ */
+
+export function readLive(liveDir) {
+  const live = {};
+
+  if (!existsSync(liveDir)) {
+    return live;
+  }
+
+  for (const name of readdirSync(liveDir).sort()) {
+    live[name] = readFileSync(join(liveDir, name), 'utf8');
+  }
+
+  return live;
+}
+
+export function applyCount(metaDir) {
+  const log = join(metaDir, 'applies.log');
+
+  if (!existsSync(log)) {
+    return 0;
+  }
+
+  return readFileSync(log, 'utf8').split('\n').filter(Boolean).length;
+}
+
+export function writeSpec(specRoot, files) {
+  mkdirSync(specRoot, { recursive: true });
+  writeFileSync(join(specRoot, 'spec.json'), `${JSON.stringify({ files }, null, 2)}\n`);
+}
+
+export function fakeProvider({ liveDir, metaDir, crashAfterApply = false, failOn = null, onPlan = null }) {
+  mkdirSync(liveDir, { recursive: true });
+  mkdirSync(metaDir, { recursive: true });
+
+  return {
+    id: 'fake',
+
+    async specFiles(specRoot) {
+      const path = join(specRoot, 'spec.json');
+
+      return existsSync(path) ? [{ path: 'spec.json', bytes: readFileSync(path) }] : [];
+    },
+
+    async plan(specRoot) {
+      const desired = JSON.parse(readFileSync(join(specRoot, 'spec.json'), 'utf8')).files;
+      const observed = readLive(liveDir);
+      const names = [...new Set([...Object.keys(desired), ...Object.keys(observed)])].sort();
+      const changes = [];
+
+      for (const name of names) {
+        const before = observed[name];
+        const after = desired[name];
+
+        if (before === after) {
+          continue;
+        }
+
+        const actions = before === undefined ? ['create'] : after === undefined ? ['delete'] : ['update'];
+
+        changes.push({
+          address: `file.${name}`,
+          actions,
+          fingerprint: fingerprintChange({ name, actions, before: before ?? null, after: after ?? null }),
+        });
+      }
+
+      if (onPlan) {
+        onPlan();
+      }
+
+      return { changes, handle: { observed: canonicalJson(observed), desired } };
+    },
+
+    async apply(handle) {
+      // The provider contract: apply exactly the planned change set, or fail.
+      if (canonicalJson(readLive(liveDir)) !== handle.observed) {
+        return { ok: false, log: 'live state moved since the plan' };
+      }
+
+      appendFileSync(join(metaDir, 'applies.log'), `${process.pid}\n`);
+
+      const observed = JSON.parse(handle.observed);
+
+      for (const name of Object.keys(observed)) {
+        if (handle.desired[name] === undefined) {
+          rmSync(join(liveDir, name));
+        }
+      }
+
+      for (const [name, content] of Object.entries(handle.desired)) {
+        if (name === failOn) {
+          return { ok: false, log: `could not create file.${name}` };
+        }
+
+        writeFileSync(join(liveDir, name), content);
+      }
+
+      if (crashAfterApply) {
+        // Dies after changing live state and before the authority can record an outcome.
+        process.exit(0);
+      }
+
+      return { ok: true, log: 'applied' };
+    },
+
+    async discard() {},
+  };
+}

@@ -1,4 +1,4 @@
-import type { Harness, SessionUri, SlotUri } from './model.js';
+import type { Harness, SessionUri, SlotUri, StackUri } from './model.js';
 
 const HARNESS_SET = new Set<string>(['claude', 'codex', 'antigravity']);
 
@@ -236,6 +236,34 @@ export function parseSlotUri(raw: string): ParsedSlotUri | null {
 
 export function formatSlotUri(parsed: ParsedSlotUri): SlotUri {
   return makeSlotUri(parsed.machine, parsed.addr, parsed.bootEpoch);
+}
+
+/** Stack ids are path segments under the authority's state dir, so the shape is strict. */
+export const STACK_ID_RE = /^[a-z0-9][a-z0-9-]{0,62}$/;
+
+const STACK_URI_PREFIX = 'infra://stack/';
+
+export function isValidStackId(id: string): boolean {
+  return typeof id === 'string' && STACK_ID_RE.test(id);
+}
+
+export function makeStackUri(stack: string): StackUri {
+  if (!isValidStackId(stack)) {
+    throw new Error(`Invalid stack id: ${stack}`);
+  }
+
+  return `${STACK_URI_PREFIX}${stack}` as StackUri;
+}
+
+/** Returns the stack id, or null when `raw` is not a well-formed stack URI. */
+export function parseStackUri(raw: string): string | null {
+  if (typeof raw !== 'string' || !raw.startsWith(STACK_URI_PREFIX)) {
+    return null;
+  }
+
+  const stack = raw.slice(STACK_URI_PREFIX.length);
+
+  return isValidStackId(stack) ? stack : null;
 }
 
 /** Allowlist check for navigation targets before any surface opens them. */

@@ -8,6 +8,9 @@ export type SessionUri = string & { readonly __brand: 'SessionUri' };
 
 export type SlotUri = string & { readonly __brand: 'SlotUri' };
 
+/** An infrastructure stack registered with the node authority: `infra://stack/<id>`. */
+export type StackUri = string & { readonly __brand: 'StackUri' };
+
 export interface ItemRef {
   readonly session: SessionUri;
   readonly turnId: string;
@@ -299,27 +302,48 @@ export type ArtifactFidelity = 'exact' | 'glance';
 
 export interface InfraPlanChange {
   readonly address: string;
-  readonly action: 'create' | 'update' | 'delete' | 'replace' | 'no-op';
+  readonly action: 'create' | 'update' | 'delete' | 'replace' | 'adopt';
   readonly summary?: string;
 }
 
-/** Declarative Infrastructure-as-Code plan artifact (Invariant #13: never mutate infra willy-nilly). */
+/**
+ * Declarative Infrastructure-as-Code plan artifact (Invariant #13: never mutate infra
+ * willy-nilly). Produced by the node authority, never by a client.
+ */
 export interface InfraPlanArtifact {
   readonly kind: 'infra_plan';
   readonly id: string;
-  readonly producedBy: ItemRef;
+  /** Absent when the plan came from `ae infra plan` and no transcript item produced it. */
+  readonly producedBy?: ItemRef;
   readonly fidelity: ArtifactFidelity;
   readonly provider: 'opentofu' | 'terraform' | 'cockpit-svc' | (string & {});
   readonly stack: string;
+  /** Display only. The authority resolves the spec root from its own registry. */
   readonly specPath: string;
+  /** Binds an apply to exactly this spec and this change set. */
   readonly planHash: string;
+  /** Ledger sequence of the stack when the plan was made; an apply binds it too. */
+  readonly stateVersion: number;
   readonly summary: {
     readonly add: number;
     readonly change: number;
     readonly destroy: number;
   };
   readonly changes: readonly InfraPlanChange[];
+  /**
+   * Spec-reversible: a prior ledger revision exists and nothing is deleted or replaced.
+   * It says nothing about data held by a deleted resource.
+   */
   readonly reversible: boolean;
+  /** Addresses whose delete or replace makes this plan not reversible. */
+  readonly irreversible: readonly string[];
+}
+
+/** What `infra_drift` reports. `pending` means the spec has edits that were never applied. */
+export interface InfraDriftReport {
+  readonly stack: string;
+  readonly status: 'in_sync' | 'drifted' | 'pending';
+  readonly plan: InfraPlanArtifact;
 }
 
 export type Artifact =
