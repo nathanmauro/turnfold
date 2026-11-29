@@ -1,17 +1,21 @@
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import {
-  type ActionId,
   type ActionRef,
+  type ExecuteData,
   type ExecuteRefusal,
   type ExecuteResult,
+  type HeadStatus,
   type InfraDriftReport,
   type InfraPlanArtifact,
   type InfraPlanChange,
   type InfraReceipt,
+  type InfraRevision,
+  type InfraStackStatus,
+  OP_TABLE,
   type Op,
+  isOpKind,
   isValidStackId,
-  safetyOf,
 } from '@agentic-sdk/core';
 import {
   type ConfirmBinding,
@@ -79,8 +83,6 @@ export interface ExecuteOptions {
   readonly interrupt?: AbortSignal;
 }
 
-export type HeadStatus = 'none' | 'applied' | 'failed' | 'unknown' | 'in_progress' | 'in_doubt';
-
 export interface StackStatus {
   readonly stack: StackRecord;
   /** Sequence of the last intent: the value a mutating ref must carry as `stateVersion`. */
@@ -124,12 +126,11 @@ type Refusal = ExecuteRefusal;
 
 const DEFAULT_CONFIRM_TTL_MS = 10 * 60 * 1000;
 
-const OP_ACTION: Readonly<Record<string, ActionId>> = {
-  infra_plan: 'infraPlan',
-  infra_apply: 'infraApply',
-  infra_revert: 'infraRevert',
-  infra_drift: 'infraDrift',
-};
+type InfraOp = Extract<Op, { op: `infra_${string}` }>;
+
+function isInfraOp(op: Op): op is InfraOp {
+  return op.op.startsWith('infra_');
+}
 
 // Applies this process is running right now. An intent of ours that is not here was abandoned
 // by a throw between the claim and the outcome, so it is in doubt, not in progress.
@@ -160,9 +161,9 @@ export function processStartTime(pid: number): string | null {
   }
 }
 
-function refuse(reason: Refusal['reason'], detail?: string, data?: unknown): Refusal {
+function refuse(reason: Refusal['reason'], detail?: string, data?: ExecuteData): Refusal {
   return {
-    ok: false,
+    outcome: 'refused',
     reason,
     ...(detail === undefined ? {} : { detail }),
     ...(data === undefined ? {} : { data }),
@@ -387,7 +388,8 @@ export function createAuthority(opts: AuthorityOptions = {}): Authority {
     return { files, digest, plan, artifact };
   };
 
-  const isRefusal = (value: object): value is Refusal => 'ok' in value && value.ok === false;
+  const isRefusal = (value: object): value is Refusal =>
+    'outcome' in value && value.outcome === 'refused';
 
   const cancelled = (): Refusal =>
     refuse('cancelled', 'the request was cancelled before anything was claimed');
@@ -402,7 +404,7 @@ export function createAuthority(opts: AuthorityOptions = {}): Authority {
 
     await ctx.provider.discard(fresh.plan.handle);
 
-    return { ok: true, data: fresh.artifact };
+    return { outcome: 'done', data: fresh.artifact };
   };
 
   const runDrift = async (ctx: StackContext, cancel: AbortSignal): Promise<ExecuteResult> => {
@@ -424,9 +426,14 @@ export function createAuthority(opts: AuthorityOptions = {}): Authority {
     const status: InfraDriftReport['status'] =
       fresh.plan.changes.length === 0 ? 'in_sync' : specIsApplied ? 'drifted' : 'pending';
 
-    const report: InfraDriftReport = { stack: ctx.record.stack, status, plan: fresh.artifact };
+    const report: InfraDriftReport = {
+      kind: 'infra_drift',
+      stack: ctx.record.stack,
+      status,
+      plan: fresh.artifact,
+    };
 
-    return { ok: true, data: report };
+    return { outcome: 'done', data: report };
   };
 
   /**
@@ -556,7 +563,7 @@ export function createAuthority(opts: AuthorityOptions = {}): Authority {
     if (plan.changes.length === 0) {
       await provider.discard(plan.handle);
 
-      return { ok: true, data: artifact };
+      return { outcome: 'done', data: artifact };
     }
 
     if (!confirmed) {
@@ -569,7 +576,7 @@ export function createAuthority(opts: AuthorityOptions = {}): Authority {
         confirmTtlMs
       );
 
-      return { ok: false, reason: 'needs_confirmation', confirmToken, data: artifact };
+      return { outcome: 'refused', reason: 'needs_confirmation', confirmToken, data: artifact };
     }
 
     // The last moment a cancel counts. A caller that went away while the plan ran gets no
@@ -609,7 +616,13 @@ export function createAuthority(opts: AuthorityOptions = {}): Authority {
 
     // A: from here on the result always carries a receipt.
     const flight = flightKey(record.stack, seq);
-    const receiptBase = { stack: record.stack, seq, kind, planHash: artifact.planHash } as const;
+    const receiptBase = {
+      kind: 'infra',
+      stack: record.stack,
+      seq,
+      op: op.op,
+      planHash: artifact.planHash,
+    } as const;
 
     inFlight.add(flight);
 
@@ -648,21 +661,26 @@ export function createAuthority(opts: AuthorityOptions = {}): Authority {
     await provider.discard(plan.handle);
 
     if (!applied.ok) {
-      const receipt: InfraReceipt = { status: 'apply_failed', ...receiptBase };
+      const receipt: InfraReceipt = { ...receiptBase, status: 'failed' };
 
-      return { ok: false, reason: 'apply_failed', receipt, detail: applied.log.slice(-4000) };
+      return {
+        outcome: 'failed',
+        reason: 'apply_failed',
+        receipt,
+        detail: applied.log.slice(-4000),
+      };
     }
 
-    const receipt: InfraReceipt = { status: 'applied', ...receiptBase };
+    const receipt: InfraReceipt = { ...receiptBase, status: 'applied' };
 
-    return { ok: true, receipt, data: artifact };
+    return { outcome: 'done', receipt, data: artifact };
   };
 
   /** Refs arrive as wire JSON, so their shape is checked, not assumed. */
   const validateInfraRef = (ref: ActionRef): Refusal | null => {
     const op = ref.op;
 
-    if (OP_ACTION[op.op] !== ref.actionId) {
+    if (OP_TABLE[op.op].actionId !== ref.actionId) {
       return refuse('unsupported', 'the action id does not match the op');
     }
 
@@ -690,7 +708,7 @@ export function createAuthority(opts: AuthorityOptions = {}): Authority {
     const cancel = runOpts.cancel ?? never;
     const interrupt = runOpts.interrupt ?? never;
 
-    if (!op || typeof op !== 'object' || !(op.op in OP_ACTION)) {
+    if (!op || typeof op !== 'object' || !isOpKind(op.op) || !isInfraOp(op)) {
       return refuse('unsupported', 'only infrastructure ops are implemented');
     }
 
@@ -701,16 +719,22 @@ export function createAuthority(opts: AuthorityOptions = {}): Authority {
     }
 
     const target: unknown = ref.target;
-    const stackId =
-      typeof target === 'object' && target !== null && 'stack' in target ? target.stack : undefined;
-    const ctx = resolveStack(stackId);
+
+    const names = (value: unknown): value is { kind: unknown; stack: unknown } =>
+      typeof value === 'object' && value !== null && 'kind' in value && 'stack' in value;
+
+    if (!names(target) || target.kind !== 'stack') {
+      return refuse('unsupported', 'an infrastructure op needs a target of kind "stack"');
+    }
+
+    const ctx = resolveStack(target.stack);
 
     if (isRefusal(ctx)) {
       return ctx;
     }
 
-    // Safety is recomputed here from the op; a client's idea of it is never read.
-    const safety = safetyOf({ kind: 'invoke', ref, cliArgv: [] });
+    // Safety is read here from the op table; a client's idea of it is never read.
+    const safety = OP_TABLE[op.op].safety;
 
     const stack = ctx.record.stack;
 
@@ -771,6 +795,46 @@ export function createAuthority(opts: AuthorityOptions = {}): Authority {
   };
 
   return { execute, initStack, status };
+}
+
+function revisionView(entry: LedgerEntry, head: HeadStatus | null): InfraRevision {
+  const { intent, outcome } = entry;
+
+  // Only the head can still be running. An older sequence with no outcome was never settled.
+  const unsettled = head === 'in_progress' || head === 'in_doubt' ? head : 'unknown';
+  const status = outcome?.status ?? unsettled;
+
+  return {
+    seq: intent.seq,
+    op: intent.kind === 'apply' ? 'infra_apply' : 'infra_revert',
+    planHash: intent.planHash,
+    status,
+    startedAtMs: intent.startedAtMs,
+    ...(outcome ? { finishedAtMs: outcome.finishedAtMs } : {}),
+    ...(intent.targetRevision === undefined ? {} : { targetRevision: intent.targetRevision }),
+    summary: intent.summary,
+    changes: intent.changes,
+    ...(outcome?.interrupted ? { interrupted: true } : {}),
+    ...(outcome?.detail === undefined ? {} : { detail: outcome.detail }),
+    ...(intent.origin ? { surface: intent.origin.surface } : {}),
+  };
+}
+
+/**
+ * A stack's status as a surface sees it. The ledger's own records carry what the authority
+ * needs to recover (pids, the spec manifest); none of that is promised to a client.
+ */
+export function stackStatusView(status: StackStatus): InfraStackStatus {
+  const last = status.entries.length - 1;
+
+  return {
+    stack: status.stack,
+    stateVersion: status.stateVersion,
+    head: status.head,
+    revisions: status.entries.map((entry, index) =>
+      revisionView(entry, index === last ? status.head : null)
+    ),
+  };
 }
 
 /** Executes against the default authority (`AGENTIC_STATE_DIR` or `~/.agentic/state`). */

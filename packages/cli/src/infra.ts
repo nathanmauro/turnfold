@@ -1,7 +1,7 @@
 import {
   type ActionRef,
+  type ExecuteRefusal,
   type ExecuteResult,
-  type InfraDriftReport,
   type InfraPlanArtifact,
   type Op,
   SCHEMA_VERSION,
@@ -9,7 +9,7 @@ import {
   makeStackUri,
   sanitizeDisplayText,
 } from '@agentic-sdk/core';
-import { type Authority, createAuthority } from '@agentic-sdk/node';
+import { type Authority, createAuthority, stackStatusView } from '@agentic-sdk/node';
 import type { CliIo } from './cli.js';
 
 /**
@@ -111,8 +111,8 @@ function makeRef(
 ): ActionRef {
   return {
     actionId,
-    subject: makeStackUri(stack),
-    target: { stack },
+    subject: { kind: 'stack', uri: makeStackUri(stack) },
+    target: { kind: 'stack', stack },
     op,
     stateVersion,
     argsHash: '',
@@ -148,34 +148,44 @@ function planLines(plan: InfraPlanArtifact): string[] {
   return lines;
 }
 
-function emitJson(io: CliIo, body: Record<string, unknown>): void {
+function emitJson(io: CliIo, body: object): void {
   io.stdout(`${JSON.stringify({ schema: SCHEMA_VERSION, ...body }, null, 2)}\n`);
 }
 
-/** Maps a refusal or failure to output and an exit code. Shared by every verb. */
+/** The plan a result carries, when it carries one. */
+function planOf(result: ExecuteResult): InfraPlanArtifact | undefined {
+  const data = result.outcome === 'failed' ? undefined : result.data;
+
+  return data?.kind === 'infra_plan' ? data : undefined;
+}
+
+/**
+ * Maps a refusal or failure to output and an exit code. Shared by every verb. With `--json`
+ * the document is the `ExecuteResult` itself, the same one `execute` returns over the wire.
+ */
 function reportFailure(
   io: CliIo,
   json: boolean,
-  result: Extract<ExecuteResult, { ok: false }>,
+  result: Exclude<ExecuteResult, { outcome: 'done' }>,
   confirmArgv: (token: string, plan: InfraPlanArtifact) => string
 ): number {
   if (json) {
-    emitJson(io, { result });
+    emitJson(io, result);
   }
 
-  if (result.reason === 'apply_failed') {
-    if (!json) {
-      io.stderr(
-        `Apply failed at sequence ${result.receipt.seq}. Some resources may have changed.\n`
-      );
+  if (result.outcome === 'failed') {
+    const { receipt } = result;
+
+    if (!json && receipt.kind === 'infra') {
+      io.stderr(`Apply failed at sequence ${receipt.seq}. Some resources may have changed.\n`);
       io.stderr(`${sanitizeDisplayText(result.detail)}\n`);
-      io.stderr(`Next: ae infra plan ${result.receipt.stack}\n`);
+      io.stderr(`Next: ae infra plan ${receipt.stack}\n`);
     }
 
     return INFRA_EXIT.error;
   }
 
-  const plan = result.data as InfraPlanArtifact | undefined;
+  const plan = planOf(result);
 
   if (result.reason === 'needs_confirmation' && result.confirmToken && plan) {
     if (!json) {
@@ -199,6 +209,10 @@ function reportFailure(
   }
 
   return INFRA_EXIT.refused;
+}
+
+function isConfirmation(result: ExecuteResult): result is ExecuteRefusal {
+  return result.outcome === 'refused' && result.reason === 'needs_confirmation';
 }
 
 function formatWhen(ms: number): string {
@@ -275,7 +289,7 @@ export async function runInfraCli(
       }
 
       if (json) {
-        emitJson(io, { status });
+        emitJson(io, { status: stackStatusView(status) });
 
         return INFRA_EXIT.ok;
       }
@@ -302,14 +316,18 @@ export async function runInfraCli(
       const ref = makeRef('infraPlan', stack, { op: 'infra_plan' }, 0);
       const result = await authority.execute(ref, control);
 
-      if (!result.ok) {
+      if (result.outcome !== 'done') {
         return reportFailure(io, json, result, () => '');
       }
 
-      const plan = result.data as InfraPlanArtifact;
+      const plan = planOf(result);
+
+      if (!plan) {
+        throw new Error('the authority returned no plan');
+      }
 
       if (json) {
-        emitJson(io, { plan });
+        emitJson(io, result);
 
         return INFRA_EXIT.ok;
       }
@@ -331,14 +349,18 @@ export async function runInfraCli(
       const ref = makeRef('infraDrift', stack, { op: 'infra_drift' }, 0);
       const result = await authority.execute(ref, control);
 
-      if (!result.ok) {
+      if (result.outcome !== 'done') {
         return reportFailure(io, json, result, () => '');
       }
 
-      const report = result.data as InfraDriftReport;
+      const report = result.data;
+
+      if (report?.kind !== 'infra_drift') {
+        throw new Error('the authority returned no drift report');
+      }
 
       if (json) {
-        emitJson(io, { drift: report });
+        emitJson(io, result);
       } else {
         const headline = {
           in_sync: 'In sync: live state matches the spec.',
@@ -400,13 +422,12 @@ export async function runInfraCli(
 
       const result = await authority.execute(ref, control);
 
-      if (!result.ok) {
+      if (result.outcome !== 'done') {
         const code = reportFailure(io, json, result, confirmArgv);
+        const plan = planOf(result);
 
         // The first revert step rewrites the working spec, so say so and say how to back out.
-        if (verb === 'revert' && result.reason === 'needs_confirmation' && !json) {
-          const plan = result.data as InfraPlanArtifact;
-
+        if (verb === 'revert' && isConfirmation(result) && plan && !json) {
           io.stdout(`The spec in ${sanitizeDisplayText(plan.specPath)} now holds that revision.\n`);
           io.stdout(
             `Back out: ae infra revert ${stack} --to ${plan.stateVersion} --at ${plan.stateVersion}\n`
@@ -417,29 +438,28 @@ export async function runInfraCli(
       }
 
       if (json) {
-        emitJson(io, { result });
+        emitJson(io, result);
 
         return INFRA_EXIT.ok;
       }
 
-      if (!result.receipt || !('seq' in result.receipt)) {
+      const { receipt } = result;
+      const plan = planOf(result);
+
+      // No receipt means nothing was claimed: the plan was empty.
+      if (receipt?.kind !== 'infra' || !plan) {
         io.stdout(`${stack}: nothing to change. Live state already matches the spec.\n`);
 
         return INFRA_EXIT.ok;
       }
 
-      const plan = result.data as InfraPlanArtifact;
       const { add, change, destroy } = plan.summary;
       const done = verb === 'apply' ? 'Applied' : 'Reverted';
 
-      io.stdout(
-        `${done} ${stack} as revision ${result.receipt.seq} (+${add} ~${change} -${destroy}).\n`
-      );
+      io.stdout(`${done} ${stack} as revision ${receipt.seq} (+${add} ~${change} -${destroy}).\n`);
 
-      if (result.receipt.seq > 1) {
-        const previous = result.receipt.seq - 1;
-
-        io.stdout(`Undo: ae infra revert ${stack} --to ${previous} --at ${result.receipt.seq}\n`);
+      if (receipt.seq > 1) {
+        io.stdout(`Undo: ae infra revert ${stack} --to ${receipt.seq - 1} --at ${receipt.seq}\n`);
       }
 
       return INFRA_EXIT.ok;

@@ -2,6 +2,7 @@ import type {
   Attention,
   Binding,
   BlobHandle,
+  InfraDriftReport,
   InfraPlanArtifact,
   ItemRef,
   SessionFact,
@@ -112,16 +113,32 @@ export type Op =
     }
   | { readonly op: 'infra_drift' };
 
+/**
+ * What the authority resolves and acts on. `kind` says which of the three it is; a reader
+ * never has to guess from which properties are present.
+ */
 export type InvokeTarget =
-  | { readonly slot: SlotUri; readonly expectSession: SessionUri; readonly epoch: number }
-  | { readonly session: SessionUri }
-  | { readonly stack: string };
+  | {
+      readonly kind: 'slot';
+      readonly slot: SlotUri;
+      readonly expectSession: SessionUri;
+      readonly epoch: number;
+    }
+  | { readonly kind: 'session'; readonly session: SessionUri }
+  | { readonly kind: 'stack'; readonly stack: string };
 
-export type ActionSubject = ItemRef | SessionUri | StackUri;
+/** What an action is about, for display and for grouping buttons. No gate reads it. */
+export type ActionSubject =
+  | { readonly kind: 'item'; readonly ref: ItemRef }
+  | { readonly kind: 'session'; readonly uri: SessionUri }
+  | { readonly kind: 'stack'; readonly uri: StackUri };
 
 /**
  * Wire-safe invocation reference. The authority re-resolves the target and recomputes safety
  * server-side; nothing here is trusted beyond naming what the caller wants.
+ *
+ * A ref round-trips verbatim: a caller sends back exactly the object a descriptor carried,
+ * adding only `confirmToken`. It never rebuilds one from parts it understood.
  */
 export interface ActionRef {
   readonly actionId: ActionId;
@@ -180,46 +197,213 @@ export interface ActionDescriptor {
   readonly effect: ActionEffect;
 }
 
-export type SendReceipt =
-  | { readonly status: 'delivered'; readonly prompt: ItemRef }
-  | { readonly status: 'queued' }
-  | { readonly status: 'unconfirmed'; readonly sendId: string };
+export interface SendReceipt {
+  readonly kind: 'send';
+  readonly status: 'delivered' | 'queued' | 'unconfirmed';
+  /** The prompt item the text became. Present when `status` is `delivered`. */
+  readonly prompt?: ItemRef;
+  /** Names the send so a later read can settle it. Present when `status` is `unconfirmed`. */
+  readonly sendId?: string;
+}
 
 /** Proof that the authority claimed ledger sequence `seq` and ran the provider. */
 export interface InfraReceipt {
-  readonly status: 'applied' | 'apply_failed';
+  readonly kind: 'infra';
   readonly stack: string;
   readonly seq: number;
-  readonly kind: 'apply' | 'revert';
+  readonly op: 'infra_apply' | 'infra_revert';
   readonly planHash: string;
+  /** What the ledger recorded for `seq`. */
+  readonly status: 'applied' | 'failed';
 }
 
 export type Receipt = SendReceipt | InfraReceipt;
 
-/** Nothing was claimed and nothing ran. A refusal never carries a receipt. */
-export interface ExecuteRefusal {
-  readonly ok: false;
-  readonly reason: RefusalCode;
-  readonly confirmToken?: string;
-  readonly detail?: string;
-  readonly data?: unknown;
-}
+/** What an op hands back besides a receipt. `kind` says which. */
+export type ExecuteData = InfraPlanArtifact | InfraDriftReport;
+
+export type ExecuteDataKind = ExecuteData['kind'];
 
 /**
- * The authority claimed a ledger sequence and the provider then failed. Some resources may
- * have changed, which is why this is not a refusal and always carries a receipt.
+ * The op ran. A receipt is present exactly when something was claimed: a read, or an apply
+ * that found nothing to change, has none.
  */
-export interface ExecuteApplyFailure {
-  readonly ok: false;
-  readonly reason: 'apply_failed';
-  readonly receipt: InfraReceipt;
+export interface ExecuteDone {
+  readonly outcome: 'done';
+  readonly receipt?: Receipt;
+  readonly data?: ExecuteData;
+  /** The transport left `data` out to fit its response limit. Ask again with a read. */
+  readonly dataOmitted?: boolean;
+}
+
+/** Nothing was claimed and nothing ran. A refusal never carries a receipt. */
+export interface ExecuteRefusal {
+  readonly outcome: 'refused';
+  readonly reason: RefusalCode;
+  readonly detail?: string;
+  readonly confirmToken?: string;
+  readonly data?: ExecuteData;
+  readonly dataOmitted?: boolean;
+}
+
+export type FailureCode = 'apply_failed';
+
+/**
+ * Something was claimed and then went wrong. Some of it may have taken effect, which is why
+ * this is not a refusal and always carries a receipt.
+ */
+export interface ExecuteFailure {
+  readonly outcome: 'failed';
+  readonly reason: FailureCode;
+  readonly receipt: Receipt;
   readonly detail: string;
 }
 
-export type ExecuteResult =
-  | { readonly ok: true; readonly receipt?: Receipt; readonly data?: unknown }
-  | ExecuteRefusal
-  | ExecuteApplyFailure;
+/**
+ * `outcome` is the whole classification: `reason` explains it and may gain values, so a
+ * caller branches on `outcome` and only ever displays or matches `reason`.
+ */
+export type ExecuteResult = ExecuteDone | ExecuteRefusal | ExecuteFailure;
+
+const READ_SAFETY = {
+  readOnly: true,
+  destructive: false,
+  idempotent: true,
+  requiresConfirmation: false,
+} as const;
+
+/** What one op is: the action that names it, how safe it is, and what `data` it returns. */
+export interface OpSpec {
+  readonly actionId: ActionId;
+  readonly safety: Safety;
+  readonly data: ExecuteDataKind | null;
+}
+
+/**
+ * The one table of ops. Safety, the read-only and mutating lists, the action an op belongs
+ * to and the shape of its `data` are all read from here, so they cannot disagree.
+ */
+export const OP_TABLE = {
+  send: {
+    actionId: 'send',
+    safety: {
+      readOnly: false,
+      destructive: false,
+      idempotent: false,
+      requiresConfirmation: false,
+      sideEffect: 'session_write',
+    },
+    data: null,
+  },
+  interrupt: {
+    actionId: 'interrupt',
+    safety: {
+      readOnly: false,
+      destructive: true,
+      idempotent: true,
+      requiresConfirmation: false,
+      sideEffect: 'session_write',
+    },
+    data: null,
+  },
+  approve: {
+    actionId: 'approve',
+    safety: {
+      readOnly: false,
+      destructive: true,
+      idempotent: false,
+      requiresConfirmation: true,
+      sideEffect: 'session_write',
+    },
+    data: null,
+  },
+  resume: {
+    actionId: 'resume',
+    safety: {
+      readOnly: false,
+      destructive: false,
+      idempotent: false,
+      requiresConfirmation: false,
+      sideEffect: 'process_exec',
+    },
+    data: null,
+  },
+  fork: {
+    actionId: 'fork',
+    safety: {
+      readOnly: false,
+      destructive: false,
+      idempotent: false,
+      requiresConfirmation: false,
+      sideEffect: 'process_exec',
+    },
+    data: null,
+  },
+  diff: {
+    actionId: 'diff',
+    safety: { ...READ_SAFETY, sideEffect: 'none' },
+    data: null,
+  },
+  // Read-only for the infrastructure, but a plan runs provider binaries.
+  infra_plan: {
+    actionId: 'infraPlan',
+    safety: { ...READ_SAFETY, sideEffect: 'process_exec' },
+    data: 'infra_plan',
+  },
+  infra_apply: {
+    actionId: 'infraApply',
+    safety: {
+      readOnly: false,
+      destructive: true,
+      idempotent: false,
+      requiresConfirmation: true,
+      sideEffect: 'process_exec',
+    },
+    data: 'infra_plan',
+  },
+  infra_revert: {
+    actionId: 'infraRevert',
+    safety: {
+      readOnly: false,
+      destructive: true,
+      idempotent: false,
+      requiresConfirmation: true,
+      sideEffect: 'process_exec',
+    },
+    data: 'infra_plan',
+  },
+  infra_drift: {
+    actionId: 'infraDrift',
+    safety: { ...READ_SAFETY, sideEffect: 'process_exec' },
+    data: 'infra_drift',
+  },
+} as const satisfies Readonly<Record<Op['op'], OpSpec>>;
+
+export type OpKind = Op['op'];
+
+type OpsWhereReadOnly<Flag extends boolean> = {
+  [K in OpKind]: (typeof OP_TABLE)[K]['safety']['readOnly'] extends Flag ? K : never;
+}[OpKind];
+
+export type ReadOnlyOpKind = OpsWhereReadOnly<true>;
+
+export type MutatingOpKind = OpsWhereReadOnly<false>;
+
+const OP_KINDS = Object.keys(OP_TABLE) as OpKind[];
+
+export function isOpKind(value: unknown): value is OpKind {
+  return typeof value === 'string' && Object.hasOwn(OP_TABLE, value);
+}
+
+/** Ops that change nothing. A server always carries these. */
+export const READ_ONLY_OPS: readonly ReadOnlyOpKind[] = OP_KINDS.filter(
+  (kind): kind is ReadOnlyOpKind => OP_TABLE[kind].safety.readOnly
+);
+
+/** Ops a server carries only when its parent spawned it with `--allow <op>`. */
+export const MUTATING_OPS: readonly MutatingOpKind[] = OP_KINDS.filter(
+  (kind): kind is MutatingOpKind => !OP_TABLE[kind].safety.readOnly
+);
 
 /** Deterministic non-cryptographic FNV-1a 32-bit hex tag for ActionRef args binding. */
 function hashArgs(input: string): string {
@@ -265,70 +449,8 @@ export function safetyOf(effect: ActionEffect): Safety {
         sideEffect: 'none',
       };
 
-    case 'invoke': {
-      switch (effect.ref.op.op) {
-        case 'diff':
-          return {
-            readOnly: true,
-            destructive: false,
-            idempotent: true,
-            requiresConfirmation: false,
-            sideEffect: 'none',
-          };
-        // Read-only for the infrastructure, but a plan runs provider binaries.
-        case 'infra_plan':
-        case 'infra_drift':
-          return {
-            readOnly: true,
-            destructive: false,
-            idempotent: true,
-            requiresConfirmation: false,
-            sideEffect: 'process_exec',
-          };
-        case 'send':
-          return {
-            readOnly: false,
-            destructive: false,
-            idempotent: false,
-            requiresConfirmation: false,
-            sideEffect: 'session_write',
-          };
-        case 'interrupt':
-          return {
-            readOnly: false,
-            destructive: true,
-            idempotent: true,
-            requiresConfirmation: false,
-            sideEffect: 'session_write',
-          };
-        case 'approve':
-          return {
-            readOnly: false,
-            destructive: true,
-            idempotent: false,
-            requiresConfirmation: true,
-            sideEffect: 'session_write',
-          };
-        case 'infra_apply':
-        case 'infra_revert':
-          return {
-            readOnly: false,
-            destructive: true,
-            idempotent: false,
-            requiresConfirmation: true,
-            sideEffect: 'process_exec',
-          };
-        case 'resume':
-        case 'fork':
-          return {
-            readOnly: false,
-            destructive: false,
-            idempotent: false,
-            requiresConfirmation: false,
-            sideEffect: 'process_exec',
-          };
-      }
-    }
+    case 'invoke':
+      return OP_TABLE[effect.ref.op.op].safety;
   }
 }
 
@@ -368,10 +490,9 @@ export function resolveCommandActions(
   outputView: OutputView,
   caps: ActionCapabilitySnapshot
 ): ActionDescriptor[] {
-  const subject: ItemRef = {
-    session: session.uri,
-    turnId: cmdView.turnId,
-    itemId: cmdView.id,
+  const subject: ActionSubject = {
+    kind: 'item',
+    ref: { session: session.uri, turnId: cmdView.turnId, itemId: cmdView.id },
   };
   const canCopy = caps.surface.has('clipboard');
   const hasOutput =
@@ -467,6 +588,8 @@ export function resolveSessionActions(
 ): ActionDescriptor[] {
   const runtime = opts.runtime ?? new Set<RuntimeCap>();
   const stateVersion = opts.stateVersion ?? 0;
+  const subject: ActionSubject = { kind: 'session', uri: session.uri };
+  const sessionTarget: InvokeTarget = { kind: 'session', session: session.uri };
   const actions: ActionDescriptor[] = [];
 
   if (opts.lastAnswer) {
@@ -476,7 +599,7 @@ export function resolveSessionActions(
     actions.push({
       id: 'lastAnswer',
       label: 'Read last answer',
-      subject: session.uri,
+      subject,
       availability: { ok: true },
       effect: {
         kind: 'present_text',
@@ -491,7 +614,7 @@ export function resolveSessionActions(
     actions.push({
       id: 'shareLink',
       label: 'Copy link',
-      subject: session.uri,
+      subject,
       availability: opts.surface.has('clipboard')
         ? { ok: true }
         : { ok: false, reason: 'missing_surface_cap' },
@@ -506,6 +629,7 @@ export function resolveSessionActions(
 
   if (opts.binding) {
     const target: InvokeTarget = {
+      kind: 'slot',
       slot: opts.binding.slot,
       expectSession: opts.binding.session,
       epoch: opts.binding.epoch,
@@ -514,7 +638,7 @@ export function resolveSessionActions(
     actions.push({
       id: 'focus',
       label: 'Focus terminal',
-      subject: session.uri,
+      subject,
       availability:
         opts.surface.has('pane_focus') || runtime.has('focus')
           ? { ok: true }
@@ -538,13 +662,13 @@ export function resolveSessionActions(
     actions.push({
       id: 'send',
       label: 'Send message',
-      subject: session.uri,
+      subject,
       availability: sendAvailability,
       effect: {
         kind: 'invoke',
         ref: {
           actionId: 'send',
-          subject: session.uri,
+          subject,
           target,
           op: sendOp,
           stateVersion,
@@ -559,13 +683,13 @@ export function resolveSessionActions(
     actions.push({
       id: 'interrupt',
       label: 'Interrupt turn',
-      subject: session.uri,
+      subject,
       availability: runtime.has('interrupt') ? { ok: true } : { ok: false, reason: 'unsupported' },
       effect: {
         kind: 'invoke',
         ref: {
           actionId: 'interrupt',
-          subject: session.uri,
+          subject,
           target,
           op: interruptOp,
           stateVersion,
@@ -581,14 +705,14 @@ export function resolveSessionActions(
   actions.push({
     id: 'resume',
     label: 'Resume session',
-    subject: session.uri,
+    subject,
     availability: runtime.has('resume') ? { ok: true } : { ok: false, reason: 'unsupported' },
     effect: {
       kind: 'invoke',
       ref: {
         actionId: 'resume',
-        subject: session.uri,
-        target: { session: session.uri },
+        subject,
+        target: sessionTarget,
         op: resumeOp,
         stateVersion,
         argsHash: hashArgs(JSON.stringify(resumeOp)),
@@ -602,14 +726,14 @@ export function resolveSessionActions(
   actions.push({
     id: 'fork',
     label: 'Fork session',
-    subject: session.uri,
+    subject,
     availability: runtime.has('fork') ? { ok: true } : { ok: false, reason: 'unsupported' },
     effect: {
       kind: 'invoke',
       ref: {
         actionId: 'fork',
-        subject: session.uri,
-        target: { session: session.uri },
+        subject,
+        target: sessionTarget,
         op: forkOp,
         stateVersion,
         argsHash: hashArgs(JSON.stringify(forkOp)),
@@ -628,11 +752,11 @@ export interface ResolveInfraActionsOptions {
 }
 
 function infraRef(actionId: ActionId, plan: InfraPlanArtifact, op: Op): ActionRef {
-  const target: InvokeTarget = { stack: plan.stack };
+  const target: InvokeTarget = { kind: 'stack', stack: plan.stack };
 
   return {
     actionId,
-    subject: makeStackUri(plan.stack),
+    subject: { kind: 'stack', uri: makeStackUri(plan.stack) },
     target,
     op,
     stateVersion: plan.stateVersion,
@@ -650,7 +774,7 @@ export function resolveInfraActions(
   opts: ResolveInfraActionsOptions = {}
 ): ActionDescriptor[] {
   const runtime = opts.runtime ?? new Set<RuntimeCap>();
-  const subject = makeStackUri(plan.stack);
+  const subject: ActionSubject = { kind: 'stack', uri: makeStackUri(plan.stack) };
   const at = String(plan.stateVersion);
 
   const availabilityFor = (cap: RuntimeCap): ActionAvailability =>

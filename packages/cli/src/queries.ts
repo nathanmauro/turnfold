@@ -69,11 +69,15 @@ export interface CommandsParams {
   readonly allBranches?: boolean;
 }
 
-export type IndexedCommandView = CommandView & { readonly index: number };
+/** A command and its one-based place among the commands of its branch. */
+export interface CommandRow {
+  readonly index: number;
+  readonly command: CommandView;
+}
 
 export interface CommandsBody {
   readonly session: SessionFact;
-  readonly commands: readonly IndexedCommandView[];
+  readonly commands: readonly CommandRow[];
   readonly diagnostics: FoldDiagnostics;
 }
 
@@ -225,7 +229,7 @@ export function querySessions(ctx: QueryContext, params: SessionsParams = {}): S
 
 export function queryCommands(ctx: QueryContext, params: CommandsParams): CommandsBody {
   const loaded = loadOrThrow(ctx, params.session, params.subagents === true);
-  const commands: IndexedCommandView[] = [];
+  const commands: CommandRow[] = [];
   let index = 0;
 
   for (const fact of loaded.commands) {
@@ -246,7 +250,7 @@ export function queryCommands(ctx: QueryContext, params: CommandsParams): Comman
       continue;
     }
 
-    commands.push({ index, ...view });
+    commands.push({ index, command: view });
   }
 
   return {

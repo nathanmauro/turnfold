@@ -1,12 +1,9 @@
 #!/usr/bin/env node
 import { pathToFileURL } from 'node:url';
 import { SCHEMA_VERSION, sanitizeDisplayText } from '@agentic-sdk/core';
-import {
-  ClaudeTranscriptAdapter,
-  type ClipboardRunner,
-  copyToClipboard,
-} from '@agentic-sdk/node';
+import { ClaudeTranscriptAdapter, type ClipboardRunner, copyToClipboard } from '@agentic-sdk/node';
 import { INFRA_USAGE, runInfraCli } from './infra.js';
+import { SCHEMA_USAGE, runSchemaCli } from './schema.js';
 import {
   type QueryContext,
   loadCommand,
@@ -140,6 +137,9 @@ function printUsage(io: CliIo): void {
     '',
     'Infrastructure (plan, apply, revert, drift; never imperative):',
     ...INFRA_USAGE,
+    '',
+    'Contract (what --json and serve speak, for a caller in any language):',
+    ...SCHEMA_USAGE,
   ];
 
   io.stdout(`${lines.join('\n')}\n`);
@@ -222,7 +222,7 @@ export function runCli(argv: readonly string[], io: CliIo = DEFAULT_IO): number 
         return 0;
       }
 
-      for (const view of body.commands) {
+      for (const { index, command: view } of body.commands) {
         const status =
           view.exitCode !== null ? `${view.stateLabel}:${view.exitCode}` : view.stateLabel;
         const branchTag = view.liveness === 'abandoned' ? ' [abandoned]' : '';
@@ -234,7 +234,7 @@ export function runCli(argv: readonly string[], io: CliIo = DEFAULT_IO): number 
             : '';
 
         io.stdout(
-          `#${view.index}  [${status}] [${view.risk}]${branchTag}  ${sanitizeDisplayText(view.label)}${cwdNote}${summary}\n`
+          `#${index}  [${status}] [${view.risk}]${branchTag}  ${sanitizeDisplayText(view.label)}${cwdNote}${summary}\n`
         );
       }
 
@@ -456,11 +456,21 @@ export async function main(argv: readonly string[], io: CliIo = DEFAULT_IO): Pro
     return runServeCli(argv.slice(1), io);
   }
 
+  if (argv[0] === 'schema') {
+    return runSchemaCli(argv.slice(1), io);
+  }
+
   return runCli(argv, io);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  // A reader that stops early (`ae schema | head`) is not an error worth a stack trace, and
+  // must not kill a verb that is still recording an outcome.
+  process.stdout.on('error', () => undefined);
+
   const code = await main(process.argv.slice(2));
 
-  process.exit(code);
+  // exit() does not wait for a pipe to drain: without this, output past the pipe's buffer
+  // (64 KiB) is cut off. The empty write calls back once everything before it is out.
+  process.stdout.write('', () => process.exit(code));
 }

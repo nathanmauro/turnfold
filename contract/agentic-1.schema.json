@@ -1,0 +1,2631 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:agentic-sdk:schema:agentic-1",
+  "title": "agentic/1",
+  "description": "The contract between the Agentic Engineer SDK and anything that drives it: every line of ae serve --stdio and every document ae prints with --json. This file is the source. The TypeScript types are checked against it, the server validates requests with it, and the tests validate every response with it. Print it with ae schema.",
+  "x-agentic": {
+    "schema": "agentic/1",
+    "revision": 0,
+    "profile": [
+      "Keywords: type, properties, required, additionalProperties, items, const, enum, oneOf, $ref, pattern, minLength, maxLength, minimum, maximum, description.",
+      "type is one JSON type, or [type, \"null\"]. A property is optional or nullable, never both.",
+      "Every $ref is #/$defs/<Name> and carries nothing but a description.",
+      "A oneOf of objects names the property that tells its members apart in x-agentic-discriminator; each member pins it with a const. A oneOf without one is a choice between JSON types.",
+      "An integer states its minimum and maximum. All are within the IEEE 754 safe range.",
+      "String lengths count Unicode code points. Patterns are anchored and use only literals, classes, groups, alternation and counted repeats.",
+      "x-agentic-known lists the values of an open enum; x-agentic-unknown is the known value to read an unknown one as, or null to carry it as an opaque string.",
+      "enum is used only where the list can never grow, and x-agentic-closed says why.",
+      "x-agentic-stability: experimental marks a shape no server implements yet; unstable marks one whose contents are not promised."
+    ],
+    "rules": [
+      "Requests are closed all the way down. A server validates them strictly: an unknown property, an unknown enum value or an unknown union member anywhere in a request is bad_params.",
+      "Responses are open. A client ignores properties it does not know, reads an unknown open-enum value as its x-agentic-unknown, and treats a union member with an unknown discriminator as one it cannot act on.",
+      "Every accepted request gets exactly one response line carrying its id.",
+      "A response with id null is the last line the server writes. Every request it started was answered before it; a request with no answer never ran.",
+      "ok false is transport only. A refusal or a failed apply is a result and arrives with ok true; branch on its outcome.",
+      "error.phase and result.outcome are the classifications. error.code and reason explain them and may gain values.",
+      "A receipt is present exactly when something was claimed.",
+      "An ActionRef round-trips verbatim: send back the object an action carried, adding only confirmToken.",
+      "A document printed by ae <verb> --json is the result of the matching method with \"schema\": \"agentic/1\" added (x-agentic.documents)."
+    ],
+    "methods": {
+      "hello": {
+        "params": "HelloParams",
+        "result": "Hello"
+      },
+      "sessions": {
+        "params": "SessionsParams",
+        "result": "SessionsResult"
+      },
+      "commands": {
+        "params": "CommandsParams",
+        "result": "CommandsResult"
+      },
+      "explain": {
+        "params": "ExplainParams",
+        "result": "ExplainResult"
+      },
+      "output": {
+        "params": "OutputParams",
+        "result": "OutputResult"
+      },
+      "doctor": {
+        "params": "DoctorParams",
+        "result": "DoctorResult"
+      },
+      "infra.status": {
+        "params": "InfraStatusParams",
+        "result": "InfraStatusResult"
+      },
+      "execute": {
+        "params": "ExecuteParams",
+        "result": "ExecuteResult"
+      }
+    },
+    "documents": {
+      "sessions": "SessionsResult",
+      "commands": "CommandsResult",
+      "explain": "ExplainResult",
+      "doctor": "DoctorResult",
+      "infra init": "InfraInitResult",
+      "infra log": "InfraStatusResult",
+      "infra plan": "ExecuteResult",
+      "infra drift": "ExecuteResult",
+      "infra apply": "ExecuteResult",
+      "infra revert": "ExecuteResult"
+    },
+    "roots": {
+      "request": "Request",
+      "response": "Response"
+    },
+    "ops": {
+      "send": {
+        "actionId": "send",
+        "mutating": true,
+        "data": null
+      },
+      "interrupt": {
+        "actionId": "interrupt",
+        "mutating": true,
+        "data": null
+      },
+      "approve": {
+        "actionId": "approve",
+        "mutating": true,
+        "data": null
+      },
+      "resume": {
+        "actionId": "resume",
+        "mutating": true,
+        "data": null
+      },
+      "fork": {
+        "actionId": "fork",
+        "mutating": true,
+        "data": null
+      },
+      "diff": {
+        "actionId": "diff",
+        "mutating": false,
+        "data": null
+      },
+      "infra_plan": {
+        "actionId": "infraPlan",
+        "mutating": false,
+        "data": "infra_plan"
+      },
+      "infra_apply": {
+        "actionId": "infraApply",
+        "mutating": true,
+        "data": "infra_plan"
+      },
+      "infra_revert": {
+        "actionId": "infraRevert",
+        "mutating": true,
+        "data": "infra_plan"
+      },
+      "infra_drift": {
+        "actionId": "infraDrift",
+        "mutating": false,
+        "data": "infra_drift"
+      }
+    }
+  },
+  "$defs": {
+    "SchemaVersion": {
+      "type": "string",
+      "const": "agentic/1",
+      "description": "Names this contract. A breaking change gets a new name; an additive one bumps the revision reported by hello."
+    },
+    "WireId": {
+      "description": "A request id, chosen by the client and echoed back with its JSON type.",
+      "oneOf": [
+        {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        {
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        }
+      ]
+    },
+    "WireIdOrNull": {
+      "description": "The id of the request a response answers. null only on the last line of a connection the server is ending.",
+      "oneOf": [
+        {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        {
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "SessionUri": {
+      "type": "string",
+      "description": "Names one agent session, optionally a subagent of it and an item or turn in it: agent://<harness>/<nativeId>[/sub/<agentId>][#item=<id>|#turn=<id>].",
+      "pattern": "^agent://[a-z][a-z0-9-]{0,31}/[A-Za-z0-9][A-Za-z0-9._-]{0,127}(/sub/[A-Za-z0-9][A-Za-z0-9._-]{0,127})?(#(item|turn)=[A-Za-z0-9][A-Za-z0-9._:#-]{0,160})?$",
+      "x-agentic-brand": "SessionUri"
+    },
+    "SlotUri": {
+      "type": "string",
+      "description": "Names a place a session can be running, such as a terminal pane: herdr://<machine>[@<bootEpoch>]/<addr>.",
+      "pattern": "^herdr://[A-Za-z0-9][A-Za-z0-9._-]{0,63}(@[0-9]{1,20})?/[A-Za-z0-9][A-Za-z0-9._-]{0,63}$",
+      "x-agentic-brand": "SlotUri",
+      "x-agentic-stability": "experimental"
+    },
+    "StackId": {
+      "type": "string",
+      "description": "Names an infrastructure stack registered with the authority.",
+      "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+      "x-agentic-brand": "StackId"
+    },
+    "StackUri": {
+      "type": "string",
+      "description": "A stack as the subject of an action: infra://stack/<StackId>.",
+      "pattern": "^infra://stack/[a-z0-9][a-z0-9-]{0,62}$",
+      "x-agentic-brand": "StackUri"
+    },
+    "PlanHash": {
+      "type": "string",
+      "description": "Binds an apply to one spec and one change set: <algorithm>:<hex>. Opaque; compare it, never parse it.",
+      "pattern": "^[a-z0-9-]{1,32}:[0-9a-f]{32,128}$",
+      "x-agentic-brand": "PlanHash"
+    },
+    "ConfirmToken": {
+      "type": "string",
+      "description": "Issued by the authority with a needs_confirmation refusal. Single use, and bound to exactly the plan that was shown.",
+      "pattern": "^[A-Za-z0-9_-]{16,128}$",
+      "x-agentic-brand": "ConfirmToken"
+    },
+    "SessionSelector": {
+      "type": "string",
+      "description": "A session id, or a prefix of one that matches a single session. Never a path.",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+    },
+    "CommandSelector": {
+      "type": "string",
+      "description": "A one-based index among the session's active commands, a command id, or a prefix of an id that matches a single command.",
+      "minLength": 1,
+      "maxLength": 1024
+    },
+    "ItemRef": {
+      "type": "object",
+      "description": "Names one item of one turn of one session.",
+      "properties": {
+        "session": {
+          "$ref": "#/$defs/SessionUri"
+        },
+        "turnId": {
+          "type": "string"
+        },
+        "itemId": {
+          "type": "string"
+        }
+      },
+      "required": ["session", "turnId", "itemId"]
+    },
+    "BlobHandle": {
+      "type": "object",
+      "description": "Stands for content the server holds, such as a command's full output. It never carries a path or an offset.",
+      "properties": {
+        "sessionUri": {
+          "$ref": "#/$defs/SessionUri"
+        },
+        "itemId": {
+          "type": "string"
+        },
+        "part": {
+          "type": "string",
+          "x-agentic-known": ["stdout", "stderr", "merged", "raw", "diff", "image"],
+          "x-agentic-unknown": "merged"
+        }
+      },
+      "required": ["sessionUri", "itemId", "part"]
+    },
+    "Harness": {
+      "type": "string",
+      "description": "The agent runtime a session belongs to.",
+      "x-agentic-known": ["claude", "codex", "antigravity"],
+      "x-agentic-unknown": null
+    },
+    "Evidence": {
+      "type": "string",
+      "description": "How a fact was learned, strongest first.",
+      "x-agentic-known": ["native", "hook", "lsof", "argv", "parsed", "inferred"],
+      "x-agentic-unknown": "inferred"
+    },
+    "Liveness": {
+      "type": "string",
+      "description": "Whether an item is on the branch of the session a reader sees. An abandoned item was rewound past.",
+      "x-agentic-known": ["active", "abandoned"],
+      "x-agentic-unknown": "abandoned"
+    },
+    "LineageRoot": {
+      "type": "object",
+      "description": "A session nothing else started.",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "root"
+        }
+      },
+      "required": ["kind"]
+    },
+    "LineageSubagent": {
+      "type": "object",
+      "description": "A session started by a tool call in another session.",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "subagent"
+        },
+        "parent": {
+          "$ref": "#/$defs/ItemRef"
+        },
+        "agentId": {
+          "type": "string"
+        }
+      },
+      "required": ["kind", "parent", "agentId"]
+    },
+    "LineageFork": {
+      "type": "object",
+      "description": "A session that began as a copy of another.",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "fork"
+        },
+        "of": {
+          "$ref": "#/$defs/SessionUri"
+        },
+        "inheritedThroughItemId": {
+          "type": "string",
+          "description": "The last item the fork shares with the session it copied."
+        }
+      },
+      "required": ["kind", "of"]
+    },
+    "LineageContinuation": {
+      "type": "object",
+      "description": "A session that carries on the work of another after a clear, a resume or a handoff.",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "continuation"
+        },
+        "of": {
+          "$ref": "#/$defs/SessionUri"
+        },
+        "cause": {
+          "type": "string",
+          "x-agentic-known": ["clear", "resume", "handoff"],
+          "x-agentic-unknown": "handoff"
+        },
+        "evidence": {
+          "$ref": "#/$defs/Evidence"
+        }
+      },
+      "required": ["kind", "of", "cause", "evidence"]
+    },
+    "Lineage": {
+      "description": "Where a session came from.",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/LineageRoot"
+        },
+        {
+          "$ref": "#/$defs/LineageSubagent"
+        },
+        {
+          "$ref": "#/$defs/LineageFork"
+        },
+        {
+          "$ref": "#/$defs/LineageContinuation"
+        }
+      ],
+      "x-agentic-discriminator": "kind"
+    },
+    "TokenUsage": {
+      "type": "object",
+      "description": "Tokens a session or turn used, summed without counting a message twice.",
+      "properties": {
+        "inputTokens": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "outputTokens": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "cacheReadTokens": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "cacheWriteTokens": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "reasoningTokens": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "costUsd": {
+          "type": "number",
+          "minimum": 0
+        },
+        "model": {
+          "type": "string"
+        },
+        "messageId": {
+          "type": "string"
+        }
+      },
+      "required": ["inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens"]
+    },
+    "SessionTitle": {
+      "type": "object",
+      "description": "What to call a session, and where the name came from.",
+      "properties": {
+        "text": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string",
+          "x-agentic-known": [
+            "custom",
+            "agent_name",
+            "ai",
+            "first_prompt",
+            "last_prompt",
+            "fallback"
+          ],
+          "x-agentic-unknown": "fallback"
+        }
+      },
+      "required": ["text", "source"]
+    },
+    "SessionFact": {
+      "type": "object",
+      "description": "One session as folded from its transcript.",
+      "properties": {
+        "uri": {
+          "$ref": "#/$defs/SessionUri"
+        },
+        "harness": {
+          "$ref": "#/$defs/Harness"
+        },
+        "nativeId": {
+          "type": "string",
+          "description": "The id the harness itself uses for the session."
+        },
+        "title": {
+          "$ref": "#/$defs/SessionTitle"
+        },
+        "cwd": {
+          "type": ["string", "null"]
+        },
+        "gitBranch": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string",
+          "description": "Version of the harness that wrote the transcript."
+        },
+        "lineage": {
+          "$ref": "#/$defs/Lineage"
+        },
+        "startedAtMs": {
+          "type": ["integer", "null"],
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "lastActivityAtMs": {
+          "type": ["integer", "null"],
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "usage": {
+          "$ref": "#/$defs/TokenUsage"
+        },
+        "turnCount": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "activeTurnCount": {
+          "type": "integer",
+          "description": "Turns on the branch a reader sees.",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "uri",
+        "harness",
+        "nativeId",
+        "title",
+        "cwd",
+        "lineage",
+        "startedAtMs",
+        "lastActivityAtMs",
+        "usage",
+        "turnCount",
+        "activeTurnCount"
+      ]
+    },
+    "SessionListItem": {
+      "type": "object",
+      "description": "One row of the session list. Cheap to produce: the transcript is not folded.",
+      "properties": {
+        "uri": {
+          "$ref": "#/$defs/SessionUri"
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "title": {
+          "$ref": "#/$defs/SessionTitle"
+        },
+        "cwd": {
+          "type": ["string", "null"]
+        },
+        "gitBranch": {
+          "type": "string"
+        },
+        "projectSlug": {
+          "type": "string"
+        },
+        "lastActivityAtMs": {
+          "type": ["integer", "null"],
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "sizeBytes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "sourcePath": {
+          "type": "string",
+          "description": "Where the transcript is on the server's disk. Display only: no request takes a path."
+        }
+      },
+      "required": [
+        "uri",
+        "sessionId",
+        "title",
+        "cwd",
+        "projectSlug",
+        "lastActivityAtMs",
+        "sizeBytes",
+        "sourcePath"
+      ]
+    },
+    "PhaseAwaitingApproval": {
+      "type": "object",
+      "description": "The command is waiting for a person to allow it.",
+      "properties": {
+        "phase": {
+          "type": "string",
+          "const": "awaiting_approval"
+        }
+      },
+      "required": ["phase"]
+    },
+    "PhaseRunning": {
+      "type": "object",
+      "description": "The command has started and has no result yet.",
+      "properties": {
+        "phase": {
+          "type": "string",
+          "const": "running"
+        },
+        "background": {
+          "type": "boolean"
+        }
+      },
+      "required": ["phase", "background"]
+    },
+    "PhaseSettled": {
+      "type": "object",
+      "description": "The command has a result.",
+      "properties": {
+        "phase": {
+          "type": "string",
+          "const": "settled"
+        },
+        "outcome": {
+          "type": "string",
+          "x-agentic-known": ["ok", "failed", "denied", "interrupted"],
+          "x-agentic-unknown": "failed"
+        },
+        "exitCode": {
+          "type": ["integer", "null"],
+          "minimum": -2147483648,
+          "maximum": 2147483647
+        },
+        "exitEvidence": {
+          "type": "string",
+          "description": "Whether the exit code was reported by the harness, read out of the output text, or is not known.",
+          "x-agentic-known": ["native", "parsed", "none"],
+          "x-agentic-unknown": "none"
+        },
+        "background": {
+          "type": "boolean"
+        },
+        "note": {
+          "type": "string"
+        },
+        "backgroundTaskId": {
+          "type": "string"
+        }
+      },
+      "required": ["phase", "outcome", "exitCode", "exitEvidence", "background"]
+    },
+    "PhaseUnresolved": {
+      "type": "object",
+      "description": "The transcript ends, or was cut, before the command got a result.",
+      "properties": {
+        "phase": {
+          "type": "string",
+          "const": "unresolved"
+        }
+      },
+      "required": ["phase"]
+    },
+    "CommandPhase": {
+      "description": "Where a command is in its life.",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/PhaseAwaitingApproval"
+        },
+        {
+          "$ref": "#/$defs/PhaseRunning"
+        },
+        {
+          "$ref": "#/$defs/PhaseSettled"
+        },
+        {
+          "$ref": "#/$defs/PhaseUnresolved"
+        }
+      ],
+      "x-agentic-discriminator": "phase"
+    },
+    "OutputFact": {
+      "type": "object",
+      "description": "What is known about a command's output without reading it.",
+      "properties": {
+        "streams": {
+          "type": "string",
+          "description": "Whether stdout and stderr were recorded apart.",
+          "x-agentic-known": ["split", "merged"],
+          "x-agentic-unknown": "merged"
+        },
+        "source": {
+          "type": "string",
+          "x-agentic-known": ["transcript", "hook_clipped"],
+          "x-agentic-unknown": "hook_clipped"
+        },
+        "sourceComplete": {
+          "type": "boolean",
+          "description": "False when the recorded output is itself only part of what the command wrote."
+        },
+        "stdoutUnits": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "stderrUnits": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "mergedUnits": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "hasAnsi": {
+          "type": "boolean"
+        },
+        "hasSpillover": {
+          "type": "boolean",
+          "description": "The harness moved the full output to a side file."
+        },
+        "handle": {
+          "$ref": "#/$defs/BlobHandle"
+        },
+        "stdoutHandle": {
+          "$ref": "#/$defs/BlobHandle"
+        },
+        "stderrHandle": {
+          "$ref": "#/$defs/BlobHandle"
+        }
+      },
+      "required": ["streams", "source", "sourceComplete"]
+    },
+    "CommandRisk": {
+      "type": "string",
+      "description": "What running the command could do, judged from its text alone.",
+      "x-agentic-known": ["read", "mutating", "destructive", "unknown"],
+      "x-agentic-unknown": "unknown"
+    },
+    "RiskReason": {
+      "type": "string",
+      "description": "Why a command was judged riskier than a read. Explains CommandRisk; never branch on it.",
+      "x-agentic-known": [
+        "pipe_to_shell",
+        "shell_substitution",
+        "heredoc",
+        "truncated_input",
+        "unparsed_construct",
+        "sensitive_redirect",
+        "destructive_command",
+        "git_config_exec",
+        "sudo_wrapper",
+        "imperative_infra_mutation"
+      ],
+      "x-agentic-unknown": null
+    },
+    "WhatItIs": {
+      "type": "object",
+      "description": "A one-line account of a command for a person. Display only: it never feeds a safety decision.",
+      "properties": {
+        "text": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string",
+          "x-agentic-known": ["agent_claim", "commentary", "grammar", "none"],
+          "x-agentic-unknown": "none"
+        }
+      },
+      "required": ["text", "source"]
+    },
+    "CommandView": {
+      "type": "object",
+      "description": "One shell command an agent ran, flattened for a row or a detail card.",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "turnId": {
+          "type": "string"
+        },
+        "sessionUri": {
+          "$ref": "#/$defs/SessionUri"
+        },
+        "liveness": {
+          "$ref": "#/$defs/Liveness"
+        },
+        "atMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "durationMs": {
+          "type": ["integer", "null"],
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "command": {
+          "type": "string",
+          "description": "The command as it ran. This, never label, is what a copy action copies."
+        },
+        "label": {
+          "type": "string",
+          "description": "A shortened form for display."
+        },
+        "program": {
+          "type": "string"
+        },
+        "subcommand": {
+          "type": ["string", "null"]
+        },
+        "cwd": {
+          "type": ["string", "null"],
+          "description": "The directory the harness reported."
+        },
+        "effectiveCwd": {
+          "type": ["string", "null"],
+          "description": "The directory the command really ran in, after any leading cd."
+        },
+        "chainedSegments": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "hasSubstitution": {
+          "type": "boolean"
+        },
+        "whatItIs": {
+          "$ref": "#/$defs/WhatItIs"
+        },
+        "risk": {
+          "$ref": "#/$defs/CommandRisk"
+        },
+        "riskReasons": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RiskReason"
+          }
+        },
+        "state": {
+          "$ref": "#/$defs/CommandPhase"
+        },
+        "stateLabel": {
+          "type": "string",
+          "x-agentic-known": [
+            "awaiting_approval",
+            "running",
+            "ok",
+            "failed",
+            "denied",
+            "interrupted",
+            "background",
+            "unresolved"
+          ],
+          "x-agentic-unknown": "unresolved"
+        },
+        "exitCode": {
+          "type": ["integer", "null"],
+          "minimum": -2147483648,
+          "maximum": 2147483647
+        },
+        "note": {
+          "type": "string"
+        },
+        "output": {
+          "$ref": "#/$defs/OutputFact"
+        }
+      },
+      "required": [
+        "id",
+        "turnId",
+        "sessionUri",
+        "liveness",
+        "atMs",
+        "durationMs",
+        "command",
+        "label",
+        "program",
+        "subcommand",
+        "cwd",
+        "effectiveCwd",
+        "chainedSegments",
+        "hasSubstitution",
+        "whatItIs",
+        "risk",
+        "riskReasons",
+        "state",
+        "stateLabel",
+        "exitCode",
+        "note",
+        "output"
+      ]
+    },
+    "CommandRow": {
+      "type": "object",
+      "description": "A command and its place in the session.",
+      "properties": {
+        "index": {
+          "type": "integer",
+          "description": "One-based, counted over every command on the branch, so it does not move when the list is filtered.",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "command": {
+          "$ref": "#/$defs/CommandView"
+        }
+      },
+      "required": ["index", "command"]
+    },
+    "OutputView": {
+      "type": "object",
+      "description": "A bounded preview of a command's output.",
+      "properties": {
+        "preview": {
+          "type": "string"
+        },
+        "stdoutPreview": {
+          "type": "string"
+        },
+        "stderrPreview": {
+          "type": "string"
+        },
+        "shownUnits": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "totalUnits": {
+          "type": ["integer", "null"],
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "complete": {
+          "type": "boolean",
+          "description": "The preview is all of the output."
+        },
+        "truncatedByPreview": {
+          "type": "boolean"
+        },
+        "sourceComplete": {
+          "type": "boolean"
+        },
+        "fullHandle": {
+          "$ref": "#/$defs/BlobHandle"
+        }
+      },
+      "required": [
+        "preview",
+        "shownUnits",
+        "totalUnits",
+        "complete",
+        "truncatedByPreview",
+        "sourceComplete"
+      ]
+    },
+    "Diagnostics": {
+      "type": "object",
+      "description": "Counters from folding a transcript, for a person or a dashboard. Which counters exist is not part of the contract: read conservationOk for the verdict.",
+      "x-agentic-stability": "unstable",
+      "additionalProperties": {
+        "oneOf": [
+          {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          {
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            }
+          }
+        ]
+      }
+    },
+    "ActionId": {
+      "type": "string",
+      "description": "Names an action for display and grouping. What an action does is its effect, never its id.",
+      "x-agentic-known": [
+        "copyCommand",
+        "copyOutput",
+        "copyOutputRaw",
+        "explain",
+        "open",
+        "diff",
+        "resume",
+        "fork",
+        "shareLink",
+        "lastAnswer",
+        "focus",
+        "send",
+        "interrupt",
+        "approve",
+        "infraPlan",
+        "infraApply",
+        "infraRevert",
+        "infraDrift"
+      ],
+      "x-agentic-unknown": null
+    },
+    "RefusalCode": {
+      "type": "string",
+      "description": "Why the authority would not, or will not, run something. Nothing was claimed and nothing changed.",
+      "x-agentic-known": [
+        "no_binding",
+        "stale_binding",
+        "owned_elsewhere",
+        "prompt_open",
+        "composer_dirty",
+        "needs_confirmation",
+        "unsupported",
+        "no_output",
+        "missing_surface_cap",
+        "stale_state",
+        "plan_drifted",
+        "spec_dirty",
+        "plan_failed",
+        "cancelled",
+        "imperative_infra_mutation"
+      ],
+      "x-agentic-unknown": "unsupported"
+    },
+    "Safety": {
+      "type": "object",
+      "description": "What running an action can do. Computed by the server from the effect; a client never supplies it.",
+      "properties": {
+        "readOnly": {
+          "type": "boolean"
+        },
+        "destructive": {
+          "type": "boolean"
+        },
+        "idempotent": {
+          "type": "boolean"
+        },
+        "requiresConfirmation": {
+          "type": "boolean"
+        },
+        "sideEffect": {
+          "type": "string",
+          "x-agentic-known": ["none", "clipboard", "navigation", "session_write", "process_exec"],
+          "x-agentic-unknown": "process_exec"
+        }
+      },
+      "required": ["readOnly", "destructive", "idempotent", "requiresConfirmation", "sideEffect"]
+    },
+    "OpSend": {
+      "type": "object",
+      "description": "Send text to a session as its next prompt.",
+      "x-agentic-stability": "experimental",
+      "properties": {
+        "op": {
+          "type": "string",
+          "const": "send"
+        },
+        "text": {
+          "type": "string",
+          "maxLength": 1048576
+        }
+      },
+      "required": ["op", "text"]
+    },
+    "OpInterrupt": {
+      "type": "object",
+      "description": "Stop the turn a session is running.",
+      "x-agentic-stability": "experimental",
+      "properties": {
+        "op": {
+          "type": "string",
+          "const": "interrupt"
+        }
+      },
+      "required": ["op"]
+    },
+    "OpApprove": {
+      "type": "object",
+      "description": "Answer an approval prompt. Bound to the prompt that was shown by its hash.",
+      "x-agentic-stability": "experimental",
+      "properties": {
+        "op": {
+          "type": "string",
+          "const": "approve"
+        },
+        "optionId": {
+          "type": "string"
+        },
+        "approvalItemId": {
+          "type": "string"
+        },
+        "promptHash": {
+          "type": "string"
+        }
+      },
+      "required": ["op", "optionId", "approvalItemId", "promptHash"]
+    },
+    "OpResume": {
+      "type": "object",
+      "description": "Start the harness on an existing session.",
+      "x-agentic-stability": "experimental",
+      "properties": {
+        "op": {
+          "type": "string",
+          "const": "resume"
+        }
+      },
+      "required": ["op"]
+    },
+    "OpFork": {
+      "type": "object",
+      "description": "Start a new session as a copy of an existing one.",
+      "x-agentic-stability": "experimental",
+      "properties": {
+        "op": {
+          "type": "string",
+          "const": "fork"
+        },
+        "fromTurnId": {
+          "type": "string"
+        }
+      },
+      "required": ["op"]
+    },
+    "OpDiff": {
+      "type": "object",
+      "description": "Read what a session changed.",
+      "x-agentic-stability": "experimental",
+      "properties": {
+        "op": {
+          "type": "string",
+          "const": "diff"
+        }
+      },
+      "required": ["op"]
+    },
+    "OpInfraPlan": {
+      "type": "object",
+      "description": "Plan a stack's spec against its live state. Changes nothing.",
+      "properties": {
+        "op": {
+          "type": "string",
+          "const": "infra_plan"
+        }
+      },
+      "required": ["op"]
+    },
+    "OpInfraApply": {
+      "type": "object",
+      "description": "Apply exactly the plan that was reviewed.",
+      "properties": {
+        "op": {
+          "type": "string",
+          "const": "infra_apply"
+        },
+        "planHash": {
+          "$ref": "#/$defs/PlanHash"
+        }
+      },
+      "required": ["op", "planHash"]
+    },
+    "OpInfraRevert": {
+      "type": "object",
+      "description": "Converge a stack to the spec of an earlier revision. Two steps: the first restores that spec and returns its plan, the second carries the plan's hash and applies it.",
+      "properties": {
+        "op": {
+          "type": "string",
+          "const": "infra_revert"
+        },
+        "targetRevision": {
+          "type": "integer",
+          "description": "The ledger sequence whose spec to converge to. 0 names the state before the first apply, which this revision of the contract refuses.",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "inversePlanHash": {
+          "$ref": "#/$defs/PlanHash",
+          "description": "Hash of the plan the first step returned. Absent on the first step."
+        }
+      },
+      "required": ["op", "targetRevision"]
+    },
+    "OpInfraDrift": {
+      "type": "object",
+      "description": "Report whether a stack's live state still matches its spec. Changes nothing.",
+      "properties": {
+        "op": {
+          "type": "string",
+          "const": "infra_drift"
+        }
+      },
+      "required": ["op"]
+    },
+    "Op": {
+      "description": "What to do. x-agentic.ops says, for each op, whether it mutates, which action names it and what data it returns.",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/OpSend"
+        },
+        {
+          "$ref": "#/$defs/OpInterrupt"
+        },
+        {
+          "$ref": "#/$defs/OpApprove"
+        },
+        {
+          "$ref": "#/$defs/OpResume"
+        },
+        {
+          "$ref": "#/$defs/OpFork"
+        },
+        {
+          "$ref": "#/$defs/OpDiff"
+        },
+        {
+          "$ref": "#/$defs/OpInfraPlan"
+        },
+        {
+          "$ref": "#/$defs/OpInfraApply"
+        },
+        {
+          "$ref": "#/$defs/OpInfraRevert"
+        },
+        {
+          "$ref": "#/$defs/OpInfraDrift"
+        }
+      ],
+      "x-agentic-discriminator": "op"
+    },
+    "TargetSlot": {
+      "type": "object",
+      "description": "A session where it is running right now.",
+      "x-agentic-stability": "experimental",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "slot"
+        },
+        "slot": {
+          "$ref": "#/$defs/SlotUri"
+        },
+        "expectSession": {
+          "$ref": "#/$defs/SessionUri",
+          "description": "The session the caller believes is in the slot. The authority refuses if another one is."
+        },
+        "epoch": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": ["kind", "slot", "expectSession", "epoch"]
+    },
+    "TargetSession": {
+      "type": "object",
+      "description": "A session, wherever it is.",
+      "x-agentic-stability": "experimental",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "session"
+        },
+        "session": {
+          "$ref": "#/$defs/SessionUri"
+        }
+      },
+      "required": ["kind", "session"]
+    },
+    "TargetStack": {
+      "type": "object",
+      "description": "An infrastructure stack. The authority finds its provider and spec in its own registry.",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "stack"
+        },
+        "stack": {
+          "$ref": "#/$defs/StackId"
+        }
+      },
+      "required": ["kind", "stack"]
+    },
+    "InvokeTarget": {
+      "description": "What the authority resolves and acts on.",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/TargetSlot"
+        },
+        {
+          "$ref": "#/$defs/TargetSession"
+        },
+        {
+          "$ref": "#/$defs/TargetStack"
+        }
+      ],
+      "x-agentic-discriminator": "kind"
+    },
+    "SubjectItem": {
+      "type": "object",
+      "description": "An item of a session, such as one command.",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "item"
+        },
+        "ref": {
+          "$ref": "#/$defs/ItemRef"
+        }
+      },
+      "required": ["kind", "ref"]
+    },
+    "SubjectSession": {
+      "type": "object",
+      "description": "A whole session.",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "session"
+        },
+        "uri": {
+          "$ref": "#/$defs/SessionUri"
+        }
+      },
+      "required": ["kind", "uri"]
+    },
+    "SubjectStack": {
+      "type": "object",
+      "description": "An infrastructure stack.",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "stack"
+        },
+        "uri": {
+          "$ref": "#/$defs/StackUri"
+        }
+      },
+      "required": ["kind", "uri"]
+    },
+    "ActionSubject": {
+      "description": "What an action is about, for display and for grouping buttons. No gate reads it.",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/SubjectItem"
+        },
+        {
+          "$ref": "#/$defs/SubjectSession"
+        },
+        {
+          "$ref": "#/$defs/SubjectStack"
+        }
+      ],
+      "x-agentic-discriminator": "kind"
+    },
+    "ActionRef": {
+      "type": "object",
+      "description": "Everything needed to ask the authority to run one op. It round-trips verbatim: send back exactly the object an action carried, adding only confirmToken. The authority trusts none of it beyond what it names.",
+      "properties": {
+        "actionId": {
+          "$ref": "#/$defs/ActionId"
+        },
+        "subject": {
+          "$ref": "#/$defs/ActionSubject"
+        },
+        "target": {
+          "$ref": "#/$defs/InvokeTarget"
+        },
+        "op": {
+          "$ref": "#/$defs/Op"
+        },
+        "stateVersion": {
+          "type": "integer",
+          "description": "The version of the target's state the caller saw: for a stack, the stateVersion of the plan or status it read.",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "argsHash": {
+          "type": "string",
+          "description": "A display tag for telling two buttons apart. The authority never compares it.",
+          "maxLength": 64
+        },
+        "confirmToken": {
+          "$ref": "#/$defs/ConfirmToken"
+        }
+      },
+      "required": ["actionId", "subject", "target", "op", "stateVersion", "argsHash"]
+    },
+    "EffectCopy": {
+      "type": "object",
+      "description": "Put text on the clipboard.",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "copy"
+        },
+        "inline": {
+          "type": "string",
+          "description": "The text, or a preview of it when complete is false."
+        },
+        "fullHandle": {
+          "$ref": "#/$defs/BlobHandle"
+        },
+        "complete": {
+          "type": "boolean"
+        },
+        "rawAvailable": {
+          "type": "boolean"
+        }
+      },
+      "required": ["kind", "inline", "complete", "rawAvailable"]
+    },
+    "EffectOpenLocation": {
+      "type": "object",
+      "description": "Open a file, optionally at a line.",
+      "x-agentic-stability": "experimental",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "open_location"
+        },
+        "path": {
+          "type": "string"
+        },
+        "line": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": ["kind", "path"]
+    },
+    "EffectNavigate": {
+      "type": "object",
+      "description": "Bring a session or a slot into view.",
+      "x-agentic-stability": "experimental",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "navigate"
+        },
+        "target": {
+          "type": "string",
+          "pattern": "^(agent|herdr)://[A-Za-z0-9@#=:/._-]{1,512}$"
+        },
+        "fallbackCopyText": {
+          "type": "string"
+        }
+      },
+      "required": ["kind", "target", "fallbackCopyText"]
+    },
+    "EffectPresentText": {
+      "type": "object",
+      "description": "Show text to the person, and optionally speak it.",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "present_text"
+        },
+        "title": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        },
+        "spokenText": {
+          "type": "string",
+          "description": "A form safe to speak or send off the machine: secrets are redacted."
+        }
+      },
+      "required": ["kind", "title", "text"]
+    },
+    "EffectInvoke": {
+      "type": "object",
+      "description": "Ask the authority to run an op. The only effect a surface cannot carry out itself.",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "invoke"
+        },
+        "ref": {
+          "$ref": "#/$defs/ActionRef"
+        },
+        "cliArgv": {
+          "type": "array",
+          "description": "The same request as an ae command line, for a surface that can only spawn.",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": ["kind", "ref", "cliArgv"]
+    },
+    "ActionEffect": {
+      "description": "What carrying out an action means. A surface that does not know a kind does not offer the action.",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/EffectCopy"
+        },
+        {
+          "$ref": "#/$defs/EffectOpenLocation"
+        },
+        {
+          "$ref": "#/$defs/EffectNavigate"
+        },
+        {
+          "$ref": "#/$defs/EffectPresentText"
+        },
+        {
+          "$ref": "#/$defs/EffectInvoke"
+        }
+      ],
+      "x-agentic-discriminator": "kind"
+    },
+    "Available": {
+      "type": "object",
+      "description": "The action can be offered.",
+      "properties": {
+        "ok": {
+          "type": "boolean",
+          "const": true
+        }
+      },
+      "required": ["ok"]
+    },
+    "Unavailable": {
+      "type": "object",
+      "description": "The action exists and cannot be offered right now.",
+      "properties": {
+        "ok": {
+          "type": "boolean",
+          "const": false
+        },
+        "reason": {
+          "$ref": "#/$defs/RefusalCode"
+        }
+      },
+      "required": ["ok", "reason"]
+    },
+    "ActionAvailability": {
+      "description": "Whether an action can be offered, and if not, why.",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/Available"
+        },
+        {
+          "$ref": "#/$defs/Unavailable"
+        }
+      ],
+      "x-agentic-discriminator": "ok"
+    },
+    "ActionDescriptor": {
+      "type": "object",
+      "description": "One thing a person can do about a subject.",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ActionId"
+        },
+        "label": {
+          "type": "string"
+        },
+        "subject": {
+          "$ref": "#/$defs/ActionSubject"
+        },
+        "availability": {
+          "$ref": "#/$defs/ActionAvailability"
+        },
+        "effect": {
+          "$ref": "#/$defs/ActionEffect"
+        },
+        "safety": {
+          "$ref": "#/$defs/Safety"
+        }
+      },
+      "required": ["id", "label", "subject", "availability", "effect", "safety"]
+    },
+    "InfraPlanChange": {
+      "type": "object",
+      "description": "One resource a plan would change.",
+      "properties": {
+        "address": {
+          "type": "string"
+        },
+        "action": {
+          "type": "string",
+          "x-agentic-known": ["create", "update", "delete", "replace", "adopt"],
+          "x-agentic-unknown": "replace"
+        },
+        "summary": {
+          "type": "string"
+        }
+      },
+      "required": ["address", "action"]
+    },
+    "InfraPlanSummary": {
+      "type": "object",
+      "description": "How many resources a plan adds, changes and destroys. A replace counts as one add and one destroy.",
+      "properties": {
+        "add": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "change": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "destroy": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": ["add", "change", "destroy"]
+    },
+    "InfraPlan": {
+      "type": "object",
+      "description": "What applying a stack's spec would change. Produced by the authority, never by a client.",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "infra_plan"
+        },
+        "id": {
+          "type": "string"
+        },
+        "producedBy": {
+          "$ref": "#/$defs/ItemRef",
+          "description": "The transcript item that produced the plan, when one did."
+        },
+        "fidelity": {
+          "type": "string",
+          "x-agentic-known": ["exact", "glance"],
+          "x-agentic-unknown": "glance"
+        },
+        "provider": {
+          "type": "string"
+        },
+        "stack": {
+          "$ref": "#/$defs/StackId"
+        },
+        "specPath": {
+          "type": "string",
+          "description": "Where the spec is on the server's disk. Display only."
+        },
+        "planHash": {
+          "$ref": "#/$defs/PlanHash"
+        },
+        "stateVersion": {
+          "type": "integer",
+          "description": "The stack's ledger sequence when the plan was made. An apply of this plan carries it.",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "summary": {
+          "$ref": "#/$defs/InfraPlanSummary"
+        },
+        "changes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/InfraPlanChange"
+          }
+        },
+        "reversible": {
+          "type": "boolean",
+          "description": "A prior revision exists and nothing is deleted or replaced. It says nothing about data a deleted resource held."
+        },
+        "irreversible": {
+          "type": "array",
+          "description": "Addresses whose delete or replace makes the plan not reversible.",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "kind",
+        "id",
+        "fidelity",
+        "provider",
+        "stack",
+        "specPath",
+        "planHash",
+        "stateVersion",
+        "summary",
+        "changes",
+        "reversible",
+        "irreversible"
+      ]
+    },
+    "InfraDrift": {
+      "type": "object",
+      "description": "Whether a stack's live state still matches its spec.",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "infra_drift"
+        },
+        "stack": {
+          "$ref": "#/$defs/StackId"
+        },
+        "status": {
+          "type": "string",
+          "description": "pending: the spec has edits that were never applied. drifted: the live state moved under an applied spec.",
+          "x-agentic-known": ["in_sync", "drifted", "pending"],
+          "x-agentic-unknown": "drifted"
+        },
+        "plan": {
+          "$ref": "#/$defs/InfraPlan"
+        }
+      },
+      "required": ["kind", "stack", "status", "plan"]
+    },
+    "ExecuteData": {
+      "description": "What an op hands back besides a receipt.",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/InfraPlan"
+        },
+        {
+          "$ref": "#/$defs/InfraDrift"
+        }
+      ],
+      "x-agentic-discriminator": "kind"
+    },
+    "SendReceipt": {
+      "type": "object",
+      "description": "Proof that text was handed to a session.",
+      "x-agentic-stability": "experimental",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "send"
+        },
+        "status": {
+          "type": "string",
+          "x-agentic-known": ["delivered", "queued", "unconfirmed"],
+          "x-agentic-unknown": "unconfirmed"
+        },
+        "prompt": {
+          "$ref": "#/$defs/ItemRef",
+          "description": "The prompt the text became. Present when status is delivered."
+        },
+        "sendId": {
+          "type": "string",
+          "description": "Names the send so a later read can settle it. Present when status is unconfirmed."
+        }
+      },
+      "required": ["kind", "status"]
+    },
+    "InfraReceipt": {
+      "type": "object",
+      "description": "Proof that the authority claimed a ledger sequence for a stack and ran the provider.",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "infra"
+        },
+        "stack": {
+          "$ref": "#/$defs/StackId"
+        },
+        "seq": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "op": {
+          "type": "string",
+          "x-agentic-known": ["infra_apply", "infra_revert"],
+          "x-agentic-unknown": null
+        },
+        "planHash": {
+          "$ref": "#/$defs/PlanHash"
+        },
+        "status": {
+          "type": "string",
+          "description": "What the ledger recorded for the sequence.",
+          "x-agentic-known": ["applied", "failed"],
+          "x-agentic-unknown": "failed"
+        }
+      },
+      "required": ["kind", "stack", "seq", "op", "planHash", "status"]
+    },
+    "Receipt": {
+      "description": "Proof that something was claimed. Present exactly when something was.",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/SendReceipt"
+        },
+        {
+          "$ref": "#/$defs/InfraReceipt"
+        }
+      ],
+      "x-agentic-discriminator": "kind"
+    },
+    "ExecuteDone": {
+      "type": "object",
+      "description": "The op ran. A receipt is present exactly when something was claimed: a read, or an apply that found nothing to change, has none.",
+      "properties": {
+        "outcome": {
+          "type": "string",
+          "const": "done"
+        },
+        "receipt": {
+          "$ref": "#/$defs/Receipt"
+        },
+        "data": {
+          "$ref": "#/$defs/ExecuteData"
+        },
+        "dataOmitted": {
+          "type": "boolean",
+          "description": "The server left data out to fit its response limit. Read it again with a plan."
+        }
+      },
+      "required": ["outcome"]
+    },
+    "ExecuteRefused": {
+      "type": "object",
+      "description": "The authority would not run the op. Nothing was claimed and nothing changed, so there is never a receipt.",
+      "properties": {
+        "outcome": {
+          "type": "string",
+          "const": "refused"
+        },
+        "reason": {
+          "$ref": "#/$defs/RefusalCode"
+        },
+        "detail": {
+          "type": "string"
+        },
+        "confirmToken": {
+          "$ref": "#/$defs/ConfirmToken",
+          "description": "Present with needs_confirmation: send the same ref again with this token to go ahead."
+        },
+        "data": {
+          "$ref": "#/$defs/ExecuteData",
+          "description": "The plan to review, with needs_confirmation and plan_drifted."
+        },
+        "dataOmitted": {
+          "type": "boolean"
+        }
+      },
+      "required": ["outcome", "reason"]
+    },
+    "ExecuteFailed": {
+      "type": "object",
+      "description": "Something was claimed and then went wrong. Some of it may have taken effect, so this always carries a receipt and is never a refusal.",
+      "properties": {
+        "outcome": {
+          "type": "string",
+          "const": "failed"
+        },
+        "reason": {
+          "type": "string",
+          "x-agentic-known": ["apply_failed"],
+          "x-agentic-unknown": "apply_failed"
+        },
+        "receipt": {
+          "$ref": "#/$defs/Receipt"
+        },
+        "detail": {
+          "type": "string"
+        }
+      },
+      "required": ["outcome", "reason", "receipt", "detail"]
+    },
+    "ExecuteResult": {
+      "description": "What came of an execute. Branch on outcome; reason explains it and may gain values.",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/ExecuteDone"
+        },
+        {
+          "$ref": "#/$defs/ExecuteRefused"
+        },
+        {
+          "$ref": "#/$defs/ExecuteFailed"
+        }
+      ],
+      "x-agentic-discriminator": "outcome"
+    },
+    "InfraStackRecord": {
+      "type": "object",
+      "description": "A stack as it was registered.",
+      "properties": {
+        "stack": {
+          "$ref": "#/$defs/StackId"
+        },
+        "provider": {
+          "type": "string"
+        },
+        "specRoot": {
+          "type": "string",
+          "description": "Where the spec is on the server's disk. Display only."
+        },
+        "createdAtMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": ["stack", "provider", "specRoot", "createdAtMs"]
+    },
+    "HeadStatus": {
+      "type": "string",
+      "description": "The state of a stack's latest ledger sequence. in_doubt: its writer is gone and left no outcome, so live state is the only truth.",
+      "x-agentic-known": ["none", "applied", "failed", "unknown", "in_progress", "in_doubt"],
+      "x-agentic-unknown": "in_doubt"
+    },
+    "InfraRevision": {
+      "type": "object",
+      "description": "One ledger sequence of a stack. A view: how the ledger stores a sequence is not part of the contract.",
+      "properties": {
+        "seq": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "op": {
+          "type": "string",
+          "x-agentic-known": ["infra_apply", "infra_revert"],
+          "x-agentic-unknown": null
+        },
+        "planHash": {
+          "$ref": "#/$defs/PlanHash"
+        },
+        "status": {
+          "type": "string",
+          "x-agentic-known": ["applied", "failed", "unknown", "in_progress", "in_doubt"],
+          "x-agentic-unknown": "in_doubt"
+        },
+        "startedAtMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "finishedAtMs": {
+          "type": "integer",
+          "description": "Absent until the sequence has an outcome.",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "targetRevision": {
+          "type": "integer",
+          "description": "For a revert: the revision whose spec the stack was converged to.",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "summary": {
+          "$ref": "#/$defs/InfraPlanSummary"
+        },
+        "changes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/InfraPlanChange"
+          }
+        },
+        "interrupted": {
+          "type": "boolean",
+          "description": "The provider was asked to stop before it finished."
+        },
+        "detail": {
+          "type": "string"
+        },
+        "surface": {
+          "type": "string",
+          "description": "Which surface asked: cli, serve-stdio, or whatever an embedder names itself."
+        }
+      },
+      "required": ["seq", "op", "planHash", "status", "startedAtMs", "summary", "changes"]
+    },
+    "InfraStackStatus": {
+      "type": "object",
+      "description": "A stack and its ledger.",
+      "properties": {
+        "stack": {
+          "$ref": "#/$defs/InfraStackRecord"
+        },
+        "stateVersion": {
+          "type": "integer",
+          "description": "Sequence of the latest intent: the value a mutating ref must carry as stateVersion.",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "head": {
+          "$ref": "#/$defs/HeadStatus"
+        },
+        "revisions": {
+          "type": "array",
+          "description": "Oldest first.",
+          "items": {
+            "$ref": "#/$defs/InfraRevision"
+          }
+        }
+      },
+      "required": ["stack", "stateVersion", "head", "revisions"]
+    },
+    "HelloParams": {
+      "type": "object",
+      "description": "Optionally names the contract the client wants to speak.",
+      "properties": {
+        "schema": {
+          "type": "string",
+          "description": "If present and not a schema the server speaks, the answer is unsupported_schema.",
+          "minLength": 1,
+          "maxLength": 64
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "SessionsParams": {
+      "type": "object",
+      "description": "Which sessions to list, newest first.",
+      "properties": {
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000
+        },
+        "project": {
+          "type": "string",
+          "description": "Keep sessions whose project contains this text.",
+          "minLength": 1,
+          "maxLength": 1024
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "CommandsParams": {
+      "type": "object",
+      "description": "Which commands of a session to list.",
+      "properties": {
+        "session": {
+          "$ref": "#/$defs/SessionSelector"
+        },
+        "limit": {
+          "type": "integer",
+          "description": "Keep the last this many.",
+          "minimum": 1,
+          "maximum": 100000
+        },
+        "subagents": {
+          "type": "boolean",
+          "description": "Include commands run by the session's subagents."
+        },
+        "failed": {
+          "type": "boolean",
+          "description": "Keep only commands that failed, were denied or were interrupted."
+        },
+        "allBranches": {
+          "type": "boolean",
+          "description": "Include commands on branches that were rewound past."
+        }
+      },
+      "required": ["session"],
+      "additionalProperties": false
+    },
+    "ExplainParams": {
+      "type": "object",
+      "description": "Names one command of one session.",
+      "properties": {
+        "session": {
+          "$ref": "#/$defs/SessionSelector"
+        },
+        "command": {
+          "$ref": "#/$defs/CommandSelector"
+        }
+      },
+      "required": ["session", "command"],
+      "additionalProperties": false
+    },
+    "OutputParams": {
+      "type": "object",
+      "description": "Names one command's output, and how to read it.",
+      "properties": {
+        "session": {
+          "$ref": "#/$defs/SessionSelector"
+        },
+        "command": {
+          "$ref": "#/$defs/CommandSelector"
+        },
+        "stream": {
+          "type": "string",
+          "enum": ["merged", "stdout", "stderr"],
+          "x-agentic-closed": "A request names one of the streams this revision can read. A new stream would be a new value a server must be asked for, which is an additive change to requests."
+        },
+        "raw": {
+          "type": "boolean",
+          "description": "Keep terminal escape sequences. By default they are stripped."
+        }
+      },
+      "required": ["session", "command"],
+      "additionalProperties": false
+    },
+    "DoctorParams": {
+      "type": "object",
+      "description": "How many of the most recent sessions to check.",
+      "properties": {
+        "recent": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "InfraStatusParams": {
+      "type": "object",
+      "description": "Names a stack.",
+      "properties": {
+        "stack": {
+          "$ref": "#/$defs/StackId"
+        }
+      },
+      "required": ["stack"],
+      "additionalProperties": false
+    },
+    "ExecuteParams": {
+      "type": "object",
+      "description": "The ref to run.",
+      "properties": {
+        "ref": {
+          "$ref": "#/$defs/ActionRef"
+        }
+      },
+      "required": ["ref"],
+      "additionalProperties": false
+    },
+    "WireLimits": {
+      "type": "object",
+      "description": "What the server will read and write.",
+      "properties": {
+        "maxLineBytes": {
+          "type": "integer",
+          "description": "Longest request line, in bytes. A longer one ends the connection.",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "maxInFlight": {
+          "type": "integer",
+          "description": "Requests accepted and not yet answered before the server stops reading.",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "maxResponseBytes": {
+          "type": "integer",
+          "description": "Longest response line, in bytes.",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": ["maxLineBytes", "maxInFlight", "maxResponseBytes"]
+    },
+    "WireContract": {
+      "type": "object",
+      "description": "Which contract a server speaks, down to the bytes of this file.",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "The $id of the schema."
+        },
+        "revision": {
+          "type": "integer",
+          "description": "Bumped by every additive change. 0: the contract is a draft and is not frozen.",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "digest": {
+          "type": "string",
+          "description": "sha256 of the schema file the server was built with, as ae schema --digest prints it.",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        }
+      },
+      "required": ["id", "revision", "digest"]
+    },
+    "Hello": {
+      "type": "object",
+      "description": "Who the server is and what it will do. Fixed for the life of the connection.",
+      "properties": {
+        "server": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        },
+        "contract": {
+          "$ref": "#/$defs/WireContract"
+        },
+        "pid": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "pidStart": {
+          "type": ["string", "null"],
+          "description": "When the server process started. With pid, it names the process across pid reuse."
+        },
+        "methods": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "x-agentic-known": [
+              "hello",
+              "sessions",
+              "commands",
+              "explain",
+              "output",
+              "doctor",
+              "infra.status",
+              "execute"
+            ],
+            "x-agentic-unknown": null
+          }
+        },
+        "allow": {
+          "type": "array",
+          "description": "The mutating ops this server was spawned to carry. Empty: it is read-only. No message changes it.",
+          "items": {
+            "type": "string",
+            "x-agentic-known": [
+              "send",
+              "interrupt",
+              "approve",
+              "resume",
+              "fork",
+              "infra_apply",
+              "infra_revert"
+            ],
+            "x-agentic-unknown": null
+          }
+        },
+        "limits": {
+          "$ref": "#/$defs/WireLimits"
+        }
+      },
+      "required": ["server", "version", "contract", "pid", "pidStart", "methods", "allow", "limits"]
+    },
+    "SessionsResult": {
+      "type": "object",
+      "description": "The session list, newest first.",
+      "properties": {
+        "sessions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SessionListItem"
+          }
+        }
+      },
+      "required": ["sessions"]
+    },
+    "CommandsResult": {
+      "type": "object",
+      "description": "A session and its commands, oldest first.",
+      "properties": {
+        "session": {
+          "$ref": "#/$defs/SessionFact"
+        },
+        "commands": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CommandRow"
+          }
+        },
+        "diagnostics": {
+          "$ref": "#/$defs/Diagnostics"
+        }
+      },
+      "required": ["session", "commands", "diagnostics"]
+    },
+    "ExplainResult": {
+      "type": "object",
+      "description": "One command in full: what it is, what it wrote, and what can be done about it.",
+      "properties": {
+        "index": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "command": {
+          "$ref": "#/$defs/CommandView"
+        },
+        "output": {
+          "$ref": "#/$defs/OutputView"
+        },
+        "actions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ActionDescriptor"
+          }
+        }
+      },
+      "required": ["index", "command", "output", "actions"]
+    },
+    "OutputResult": {
+      "type": "object",
+      "description": "The text a command wrote.",
+      "properties": {
+        "index": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "itemId": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        },
+        "stream": {
+          "type": "string",
+          "description": "The stream that was read.",
+          "x-agentic-known": ["merged", "stdout", "stderr"],
+          "x-agentic-unknown": "merged"
+        },
+        "streams": {
+          "type": "string",
+          "description": "Whether stdout and stderr were recorded apart.",
+          "x-agentic-known": ["split", "merged"],
+          "x-agentic-unknown": "merged"
+        },
+        "sourceComplete": {
+          "type": "boolean"
+        },
+        "raw": {
+          "type": "boolean"
+        },
+        "units": {
+          "type": "integer",
+          "description": "Length of text in UTF-16 code units.",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": ["index", "itemId", "text", "stream", "streams", "sourceComplete", "raw", "units"]
+    },
+    "DoctorFile": {
+      "type": "object",
+      "description": "The check of one transcript.",
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "Where the transcript is on the server's disk. Display only."
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "sizeBytes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "conservationOk": {
+          "type": "boolean"
+        },
+        "diagnostics": {
+          "$ref": "#/$defs/Diagnostics"
+        }
+      },
+      "required": ["path", "sessionId", "sizeBytes", "conservationOk", "diagnostics"]
+    },
+    "DoctorResult": {
+      "type": "object",
+      "description": "Whether every line of every checked transcript was accounted for.",
+      "properties": {
+        "conservationOk": {
+          "type": "boolean",
+          "description": "The verdict. True when no line was lost or counted twice."
+        },
+        "filesScanned": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "conservationFailures": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "aggregate": {
+          "$ref": "#/$defs/Diagnostics"
+        },
+        "files": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/DoctorFile"
+          }
+        }
+      },
+      "required": ["conservationOk", "filesScanned", "conservationFailures", "aggregate", "files"]
+    },
+    "InfraStatusResult": {
+      "type": "object",
+      "description": "The status of one stack.",
+      "properties": {
+        "status": {
+          "$ref": "#/$defs/InfraStackStatus"
+        }
+      },
+      "required": ["status"]
+    },
+    "InfraInitResult": {
+      "type": "object",
+      "description": "The stack that was registered. Printed by ae infra init --json; not a wire method, because binding a stack to a directory is not something a request may do.",
+      "properties": {
+        "stack": {
+          "$ref": "#/$defs/InfraStackRecord"
+        }
+      },
+      "required": ["stack"]
+    },
+    "WireErrorCode": {
+      "type": "string",
+      "description": "Explains a transport error. May gain values: act on phase, display code.",
+      "x-agentic-known": [
+        "parse_error",
+        "line_too_long",
+        "truncated_line",
+        "duplicate_id",
+        "invalid_request",
+        "unknown_method",
+        "bad_params",
+        "unsupported_schema",
+        "not_permitted",
+        "not_found",
+        "unavailable",
+        "result_too_large",
+        "shutting_down",
+        "internal_error"
+      ],
+      "x-agentic-unknown": "internal_error"
+    },
+    "WireError": {
+      "type": "object",
+      "description": "Why a request has no result.",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/WireErrorCode"
+        },
+        "phase": {
+          "type": "string",
+          "description": "rejected: the server did not start the request; nothing was read, run or changed. failed: the server started it and could not answer. A read changed nothing; an execute of a mutating op may have claimed a ledger sequence, so read infra.status before sending it again.",
+          "enum": ["rejected", "failed"],
+          "x-agentic-closed": "This is the classification a client acts on when it does not know the code. Either a request started or it did not; a third value would leave old clients unable to decide whether a retry is safe."
+        },
+        "message": {
+          "type": "string",
+          "description": "For a person. Never parse it."
+        }
+      },
+      "required": ["code", "phase", "message"]
+    },
+    "ResponseOk": {
+      "type": "object",
+      "description": "The request has a result. Its shape is the result of the request's method (x-agentic.methods).",
+      "properties": {
+        "schema": {
+          "$ref": "#/$defs/SchemaVersion"
+        },
+        "id": {
+          "$ref": "#/$defs/WireId"
+        },
+        "ok": {
+          "type": "boolean",
+          "const": true
+        },
+        "result": {
+          "type": "object"
+        }
+      },
+      "required": ["schema", "id", "ok", "result"]
+    },
+    "ResponseError": {
+      "type": "object",
+      "description": "The request has no result. This is transport only: a refusal or a failed apply is a result and arrives in a ResponseOk.",
+      "properties": {
+        "schema": {
+          "$ref": "#/$defs/SchemaVersion"
+        },
+        "id": {
+          "$ref": "#/$defs/WireIdOrNull"
+        },
+        "ok": {
+          "type": "boolean",
+          "const": false
+        },
+        "error": {
+          "$ref": "#/$defs/WireError"
+        }
+      },
+      "required": ["schema", "id", "ok", "error"]
+    },
+    "Response": {
+      "description": "One line from the server. Every accepted request gets exactly one, carrying its id.",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/ResponseOk"
+        },
+        {
+          "$ref": "#/$defs/ResponseError"
+        }
+      ],
+      "x-agentic-discriminator": "ok"
+    },
+    "HelloRequest": {
+      "type": "object",
+      "description": "A call of hello.",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/WireId"
+        },
+        "method": {
+          "type": "string",
+          "const": "hello"
+        },
+        "params": {
+          "$ref": "#/$defs/HelloParams"
+        }
+      },
+      "required": ["id", "method"],
+      "additionalProperties": false
+    },
+    "SessionsRequest": {
+      "type": "object",
+      "description": "A call of sessions.",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/WireId"
+        },
+        "method": {
+          "type": "string",
+          "const": "sessions"
+        },
+        "params": {
+          "$ref": "#/$defs/SessionsParams"
+        }
+      },
+      "required": ["id", "method"],
+      "additionalProperties": false
+    },
+    "CommandsRequest": {
+      "type": "object",
+      "description": "A call of commands.",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/WireId"
+        },
+        "method": {
+          "type": "string",
+          "const": "commands"
+        },
+        "params": {
+          "$ref": "#/$defs/CommandsParams"
+        }
+      },
+      "required": ["id", "method", "params"],
+      "additionalProperties": false
+    },
+    "ExplainRequest": {
+      "type": "object",
+      "description": "A call of explain.",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/WireId"
+        },
+        "method": {
+          "type": "string",
+          "const": "explain"
+        },
+        "params": {
+          "$ref": "#/$defs/ExplainParams"
+        }
+      },
+      "required": ["id", "method", "params"],
+      "additionalProperties": false
+    },
+    "OutputRequest": {
+      "type": "object",
+      "description": "A call of output.",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/WireId"
+        },
+        "method": {
+          "type": "string",
+          "const": "output"
+        },
+        "params": {
+          "$ref": "#/$defs/OutputParams"
+        }
+      },
+      "required": ["id", "method", "params"],
+      "additionalProperties": false
+    },
+    "DoctorRequest": {
+      "type": "object",
+      "description": "A call of doctor.",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/WireId"
+        },
+        "method": {
+          "type": "string",
+          "const": "doctor"
+        },
+        "params": {
+          "$ref": "#/$defs/DoctorParams"
+        }
+      },
+      "required": ["id", "method"],
+      "additionalProperties": false
+    },
+    "InfraStatusRequest": {
+      "type": "object",
+      "description": "A call of infra.status.",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/WireId"
+        },
+        "method": {
+          "type": "string",
+          "const": "infra.status"
+        },
+        "params": {
+          "$ref": "#/$defs/InfraStatusParams"
+        }
+      },
+      "required": ["id", "method", "params"],
+      "additionalProperties": false
+    },
+    "ExecuteRequest": {
+      "type": "object",
+      "description": "A call of execute.",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/WireId"
+        },
+        "method": {
+          "type": "string",
+          "const": "execute"
+        },
+        "params": {
+          "$ref": "#/$defs/ExecuteParams"
+        }
+      },
+      "required": ["id", "method", "params"],
+      "additionalProperties": false
+    },
+    "Request": {
+      "description": "One line from the client. Closed all the way down: a server answers bad_params to any property it does not know, at any depth.",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/HelloRequest"
+        },
+        {
+          "$ref": "#/$defs/SessionsRequest"
+        },
+        {
+          "$ref": "#/$defs/CommandsRequest"
+        },
+        {
+          "$ref": "#/$defs/ExplainRequest"
+        },
+        {
+          "$ref": "#/$defs/OutputRequest"
+        },
+        {
+          "$ref": "#/$defs/DoctorRequest"
+        },
+        {
+          "$ref": "#/$defs/InfraStatusRequest"
+        },
+        {
+          "$ref": "#/$defs/ExecuteRequest"
+        }
+      ],
+      "x-agentic-discriminator": "method"
+    }
+  }
+}

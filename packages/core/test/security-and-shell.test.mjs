@@ -295,9 +295,9 @@ test('Invariant #13 (IaC): riskOf flags imperative infra mutations and resolveIn
 
   // Apply binds the plan hash and the ledger sequence, and names the stack, not a path.
   assert.deepEqual(applyRef.op, { op: 'infra_apply', planHash: 'hmac-sha256:deadbeef1234' });
-  assert.deepEqual(applyRef.target, { stack: 'gcp-lab' });
+  assert.deepEqual(applyRef.target, { kind: 'stack', stack: 'gcp-lab' });
   assert.equal(applyRef.stateVersion, 7);
-  assert.equal(applyRef.subject, 'infra://stack/gcp-lab');
+  assert.deepEqual(applyRef.subject, { kind: 'stack', uri: 'infra://stack/gcp-lab' });
   assert.equal(byId.get('infraRevert').effect.ref.op.targetRevision, 6);
 
   // No descriptor advertises a raw provider binary: every argv goes through `ae infra`.

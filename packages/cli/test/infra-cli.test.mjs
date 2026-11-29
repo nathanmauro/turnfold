@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { assertDocument } from '../../core/test/helpers/contract.mjs';
 import { createAuthority } from '../../node/dist/index.js';
 import { fakeProvider, readLive, writeSpec } from '../../node/test/helpers/fake-provider.mjs';
 import { main, runInfraCli } from '../dist/cli.js';
@@ -38,7 +39,10 @@ function makeCli(t) {
 
     const code = await runInfraCli(argv, io, { authority });
 
-    return { code, out, err };
+    // Whatever a verb prints with --json is a document of the published contract.
+    const json = argv.includes('--json') && out ? assertDocument(`infra ${argv[0]}`, out) : null;
+
+    return { code, out, err, json };
   };
 
   return { ae, specRoot, liveDir };
@@ -128,19 +132,78 @@ test('ae infra walks plan -> confirm -> apply -> drift -> revert by following it
 test('ae infra --json carries the same result the authority returned', async (t) => {
   const { ae, specRoot } = makeCli(t);
 
-  await ae('init', '--stack', 'demo', '--provider', 'fake', '--spec', specRoot);
+  const init = await ae(
+    'init',
+    '--stack',
+    'demo',
+    '--provider',
+    'fake',
+    '--spec',
+    specRoot,
+    '--json'
+  );
 
-  const plan = JSON.parse((await ae('plan', 'demo', '--json')).out);
+  assert.equal(init.json.stack.stack, 'demo');
 
-  assert.equal(plan.schema, 'agentic/1');
-  assert.equal(plan.plan.kind, 'infra_plan');
+  // Every verb prints the ExecuteResult itself: one shape whether it went through or not.
+  const plan = (await ae('plan', 'demo', '--json')).json;
 
-  const asked = await ae('apply', 'demo', '--plan', plan.plan.planHash, '--at', '0', '--json');
-  const body = JSON.parse(asked.out);
+  assert.equal(plan.outcome, 'done');
+  assert.equal(plan.data.kind, 'infra_plan');
+
+  const hash = plan.data.planHash;
+  const asked = await ae('apply', 'demo', '--plan', hash, '--at', '0', '--json');
 
   assert.equal(asked.code, 3);
-  assert.equal(body.result.reason, 'needs_confirmation');
-  assert.equal(typeof body.result.confirmToken, 'string');
+  assert.equal(asked.json.outcome, 'refused');
+  assert.equal(asked.json.reason, 'needs_confirmation');
+  assert.equal(asked.json.data.planHash, hash);
+
+  const token = asked.json.confirmToken;
+  const applied = await ae(
+    'apply',
+    'demo',
+    '--plan',
+    hash,
+    '--at',
+    '0',
+    '--confirm',
+    token,
+    '--json'
+  );
+
+  assert.equal(applied.code, 0);
+  assert.equal(applied.json.outcome, 'done');
+  assert.equal(applied.json.receipt.seq, 1);
+
+  const drift = await ae('drift', 'demo', '--json');
+
+  assert.equal(drift.code, 0);
+  assert.equal(drift.json.data.kind, 'infra_drift');
+  assert.equal(drift.json.data.status, 'in_sync');
+
+  // The log is a view of the ledger: what happened, not how it is stored.
+  const log = (await ae('log', 'demo', '--json')).json.status;
+
+  assert.equal(log.stateVersion, 1);
+  assert.equal(log.head, 'applied');
+  assert.equal(log.revisions.length, 1);
+  assert.equal(log.revisions[0].op, 'infra_apply');
+  assert.equal(log.revisions[0].status, 'applied');
+  assert.equal(log.revisions[0].surface, 'api');
+  assert.equal('pid' in log.revisions[0], false);
+  assert.equal('manifest' in log.revisions[0], false);
+
+  const stale = await ae('apply', 'demo', '--plan', hash, '--at', '0', '--json');
+
+  assert.equal(stale.code, 4);
+  assert.equal(stale.json.reason, 'stale_state');
+
+  const revert = await ae('revert', 'demo', '--to', '1', '--at', '1', '--json');
+
+  assert.equal(revert.code, 0);
+  assert.equal(revert.json.outcome, 'done');
+  assert.equal(revert.json.receipt, undefined);
 });
 
 test('ae infra refuses to guess: no default state version, no unknown flags, no --yes', async (t) => {

@@ -1,23 +1,34 @@
 import { readFileSync } from 'node:fs';
 import type { Readable, Writable } from 'node:stream';
 import {
+  type ActionRef,
+  type ExecuteResult,
   MUTATING_OPS,
   type MutatingOpKind,
-  READ_ONLY_OPS,
+  OP_TABLE,
   SCHEMA_VERSION,
   WIRE_METHODS,
   type WireErrorCode,
+  type WireErrorPhase,
   type WireHello,
   type WireId,
   type WireLimits,
-  isValidStackId,
 } from '@agentic-sdk/core';
+import {
+  CONTRACT_DIGEST,
+  CONTRACT_ID,
+  CONTRACT_METHODS,
+  CONTRACT_REVISION,
+  checkContract,
+  formatIssues,
+} from '@agentic-sdk/core/contract';
 import {
   type Authority,
   ClaudeTranscriptAdapter,
   TailCursorCache,
   createAuthority,
   processStartTime,
+  stackStatusView,
 } from '@agentic-sdk/node';
 import type { CliIo } from './cli.js';
 import {
@@ -35,6 +46,9 @@ import { onStopSignals } from './signals.js';
  * `ae serve --stdio`: the read verbs and `execute()` for a parent that holds one child open
  * instead of spawning `ae` per call. One JSON object per line each way (see `wire.ts` in
  * core). No port, no auth surface, no daemon: whoever owns the pipes owns the server.
+ *
+ * Requests are checked against the published schema, strictly, before anything runs. There
+ * is no second description of what a request may say for the schema to drift from.
  *
  * What it promises about stopping is the reason it exists as its own module. It "dies with
  * its parent" in this sense: it accepts nothing more, and exits once every apply it claimed
@@ -109,108 +123,55 @@ class WireProblem extends Error {
 
 type Params = Readonly<Record<string, unknown>>;
 
-type ParamRule =
-  | { readonly type: 'string'; readonly pattern?: RegExp; readonly oneOf?: readonly string[] }
-  | { readonly type: 'boolean' }
-  | { readonly type: 'int'; readonly min: number; readonly max: number }
-  | { readonly type: 'object' };
-
-type ParamSpec = Readonly<Record<string, ParamRule & { readonly required?: boolean }>>;
-
 interface Method {
-  readonly params: ParamSpec;
+  /**
+   * Checks that need the params and come before anything starts. What this throws is
+   * `rejected`; what `run` throws is `failed`.
+   */
+  admit?(params: Params): void;
   run(params: Params): unknown | Promise<unknown>;
+  /** A smaller form of a result too large to send, for a method that must always answer. */
+  slim?(result: unknown): unknown;
 }
 
 type QueueItem =
   { readonly line: Buffer } | { readonly fault: WireErrorCode; readonly message: string };
 
-const MAX_STRING_PARAM = 1024;
 const DEFAULT_OUTPUT_HIGH_WATER_BYTES = 8 * 1024 * 1024;
-
-// An id, or a prefix of one. No separators, so it can never be read as a path.
-const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
-
-const KNOWN_READ_ONLY: ReadonlySet<string> = new Set(READ_ONLY_OPS);
-const KNOWN_MUTATING: ReadonlySet<string> = new Set(MUTATING_OPS);
+const ENVELOPE_KEYS: ReadonlySet<string> = new Set(['id', 'method', 'params']);
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 function isWireId(value: unknown): value is WireId {
-  if (typeof value === 'string') {
-    return value.length >= 1 && value.length <= 128;
-  }
-
-  return typeof value === 'number' && Number.isSafeInteger(value);
+  return checkContract('WireId', value, { strict: true }).length === 0;
 }
 
-/** Checks `raw` against `spec`: required keys present, no unknown keys, each of its type. */
-function checkParams(raw: unknown, spec: ParamSpec): Params {
-  if (raw !== undefined && !isPlainObject(raw)) {
-    throw new WireProblem('bad_params', 'params must be an object');
+/** The params of `method`, held to the published schema with every object closed. */
+function checkParams(method: string, raw: unknown): Params {
+  const params = raw === undefined ? {} : raw;
+  const issues = checkContract(CONTRACT_METHODS[method].params, params, {
+    strict: true,
+    maxIssues: 3,
+  });
+
+  if (issues.length > 0) {
+    throw new WireProblem('bad_params', `params${formatIssues(issues)}`.slice(0, 2000));
   }
 
-  const params = raw ?? {};
-
-  for (const key of Object.keys(params)) {
-    if (!Object.hasOwn(spec, key)) {
-      throw new WireProblem('bad_params', `unknown param: ${key}`);
-    }
-  }
-
-  for (const [key, rule] of Object.entries(spec)) {
-    const value = params[key];
-
-    if (value === undefined) {
-      if (rule.required) {
-        throw new WireProblem('bad_params', `missing param: ${key}`);
-      }
-
-      continue;
-    }
-
-    const problem = ruleProblem(rule, value);
-
-    if (problem) {
-      throw new WireProblem('bad_params', `${key} ${problem}`);
-    }
-  }
-
-  return params;
+  return params as Params;
 }
 
-function ruleProblem(rule: ParamRule, value: unknown): string | null {
-  switch (rule.type) {
-    case 'boolean':
-      return typeof value === 'boolean' ? null : 'must be a boolean';
-
-    case 'object':
-      return isPlainObject(value) ? null : 'must be an object';
-
-    case 'int': {
-      const ok =
-        typeof value === 'number' &&
-        Number.isSafeInteger(value) &&
-        value >= rule.min &&
-        value <= rule.max;
-
-      return ok ? null : `must be an integer from ${rule.min} to ${rule.max}`;
-    }
-
-    case 'string': {
-      if (typeof value !== 'string' || value.length === 0 || value.length > MAX_STRING_PARAM) {
-        return `must be a string of 1 to ${MAX_STRING_PARAM} characters`;
-      }
-
-      if (rule.oneOf && !rule.oneOf.includes(value)) {
-        return `must be one of ${rule.oneOf.join(', ')}`;
-      }
-
-      return rule.pattern && !rule.pattern.test(value) ? 'is not a valid id' : null;
-    }
+/** An execute result must always arrive: when it is too large, its `data` stays behind. */
+function withoutData(result: unknown): unknown {
+  if (!isPlainObject(result) || !('data' in result)) {
+    return result;
   }
+
+  const { data: _data, ...rest } = result;
+
+  return { ...rest, dataOmitted: true };
 }
 
 /** Splits a byte stream on 0x0A. Bytes are decoded per line, never across a chunk edge. */
@@ -369,6 +330,7 @@ export function serve(opts: ServeOptions): ServeHandle {
   let answered = 0;
   let finish: (summary: ServeSummary) => void = () => undefined;
   let finished = false;
+  let fault: { readonly code: WireErrorCode; readonly message: string } | undefined;
 
   const done = new Promise<ServeSummary>((resolve) => {
     finish = resolve;
@@ -376,20 +338,35 @@ export function serve(opts: ServeOptions): ServeHandle {
 
   const writer = new LineWriter(output, () => drain('output_closed', SERVE_EXIT.parentGone));
 
-  const fail = (id: WireId | null, code: WireErrorCode, message: string): void => {
+  const fail = (
+    id: WireId | null,
+    code: WireErrorCode,
+    phase: WireErrorPhase,
+    message: string
+  ): void => {
+    const error = { code, phase, message };
+
     answered += id === null ? 0 : 1;
-    writer.write(
-      `${JSON.stringify({ schema: SCHEMA_VERSION, id, ok: false, error: { code, message } })}\n`
-    );
+    writer.write(`${JSON.stringify({ schema: SCHEMA_VERSION, id, ok: false, error })}\n`);
   };
 
-  const respond = (id: WireId, result: unknown): void => {
-    const line = `${JSON.stringify({ schema: SCHEMA_VERSION, id, ok: true, result })}\n`;
+  const respond = (id: WireId, result: unknown, slim?: (result: unknown) => unknown): void => {
+    const encode = (body: unknown): string =>
+      `${JSON.stringify({ schema: SCHEMA_VERSION, id, ok: true, result: body })}\n`;
 
-    if (Buffer.byteLength(line) > limits.maxResponseBytes) {
+    const fits = (line: string): boolean => Buffer.byteLength(line) <= limits.maxResponseBytes;
+
+    let line = encode(result);
+
+    if (!fits(line) && slim) {
+      line = encode(slim(result));
+    }
+
+    if (!fits(line)) {
       fail(
         id,
         'result_too_large',
+        'failed',
         `the result is over ${limits.maxResponseBytes} bytes; narrow it with "limit"`
       );
 
@@ -400,32 +377,27 @@ export function serve(opts: ServeOptions): ServeHandle {
     writer.write(line);
   };
 
-  const failFrom = (id: WireId, err: unknown): void => {
+  const failFrom = (id: WireId, err: unknown, phase: WireErrorPhase): void => {
     if (err instanceof WireProblem) {
-      fail(id, err.code, err.message);
+      fail(id, err.code, phase, err.message);
     } else if (err instanceof QueryError) {
-      fail(id, err.code, err.message);
+      fail(id, err.code, phase, err.message);
     } else {
       const message = err instanceof Error ? err.message : String(err);
 
-      fail(id, 'internal_error', message.slice(0, 2000));
+      fail(id, 'internal_error', phase, message.slice(0, 2000));
     }
   };
 
   /**
-   * Mutation authority is set at spawn. An op that is not provably read-only runs only when
-   * the parent named it in `--allow`; an op this build does not know never reaches the
-   * authority at all.
+   * Mutation authority is set at spawn. An op that is not read-only runs only when the
+   * parent named it in `--allow`. The schema check has already turned away any op this
+   * build does not know.
    */
-  const checkPermitted = (ref: Record<string, unknown>): void => {
-    const op = ref['op'];
-    const kind = isPlainObject(op) ? op['op'] : undefined;
+  const checkPermitted = (ref: ActionRef): void => {
+    const kind = ref.op.op;
 
-    if (typeof kind !== 'string' || !(KNOWN_READ_ONLY.has(kind) || KNOWN_MUTATING.has(kind))) {
-      throw new WireProblem('bad_params', 'ref.op.op is not an op this server knows');
-    }
-
-    if (KNOWN_MUTATING.has(kind) && !allow.has(kind)) {
+    if (!OP_TABLE[kind].safety.readOnly && !allow.has(kind)) {
       throw new WireProblem(
         'not_permitted',
         `this server was started without --allow ${kind}; it cannot run that op`
@@ -440,6 +412,7 @@ export function serve(opts: ServeOptions): ServeHandle {
     helloOnce ??= {
       server: 'ae',
       version: packageVersion(),
+      contract: { id: CONTRACT_ID, revision: CONTRACT_REVISION, digest: CONTRACT_DIGEST },
       pid: process.pid,
       pidStart: processStartTime(process.pid),
       methods: WIRE_METHODS,
@@ -450,103 +423,58 @@ export function serve(opts: ServeOptions): ServeHandle {
     return helloOnce;
   };
 
-  const session = { type: 'string', pattern: SESSION_ID, required: true } as const;
-  const command = { type: 'string', required: true } as const;
-
   const methods = new Map<string, Method>([
     [
       'hello',
       {
-        params: { schema: { type: 'string' } },
-        run: (params) => {
+        admit: (params) => {
           if (params['schema'] !== undefined && params['schema'] !== SCHEMA_VERSION) {
             throw new WireProblem('unsupported_schema', `this server speaks ${SCHEMA_VERSION}`);
           }
-
-          return hello();
         },
+        run: hello,
       },
     ],
-    [
-      'sessions',
-      {
-        params: { limit: { type: 'int', min: 1, max: 1000 }, project: { type: 'string' } },
-        run: (params) => querySessions(queries, params),
-      },
-    ],
-    [
-      'commands',
-      {
-        params: {
-          session,
-          limit: { type: 'int', min: 1, max: 100_000 },
-          subagents: { type: 'boolean' },
-          failed: { type: 'boolean' },
-          allBranches: { type: 'boolean' },
-        },
-        run: (params) => queryCommands(queries, params as { session: string }),
-      },
-    ],
+    ['sessions', { run: (params) => querySessions(queries, params) }],
+    ['commands', { run: (params) => queryCommands(queries, params as { session: string }) }],
     [
       'explain',
-      {
-        params: { session, command },
-        run: (params) => queryExplain(queries, params as { session: string; command: string }),
-      },
+      { run: (params) => queryExplain(queries, params as { session: string; command: string }) },
     ],
     [
       'output',
-      {
-        params: {
-          session,
-          command,
-          stream: { type: 'string', oneOf: ['merged', 'stdout', 'stderr'] },
-          raw: { type: 'boolean' },
-        },
-        run: (params) => queryOutput(queries, params as { session: string; command: string }),
-      },
+      { run: (params) => queryOutput(queries, params as { session: string; command: string }) },
     ],
-    [
-      'doctor',
-      {
-        // No paths over the wire: the sessions the server already knows, newest first.
-        params: { recent: { type: 'int', min: 1, max: 1000 } },
-        run: (params) => queryDoctor(queries, params),
-      },
-    ],
+    // No paths over the wire: the sessions the server already knows, newest first.
+    ['doctor', { run: (params) => queryDoctor(queries, params) }],
     [
       'infra.status',
       {
-        params: { stack: { type: 'string', required: true } },
         run: (params) => {
           const stack = String(params['stack']);
-          const status = isValidStackId(stack) ? authority.status(stack) : null;
+          const status = authority.status(stack);
 
           if (!status) {
             throw new WireProblem('not_found', `Unknown stack: ${stack}`);
           }
 
-          return { status };
+          return { status: stackStatusView(status) };
         },
       },
     ],
     [
       'execute',
       {
-        params: { ref: { type: 'object', required: true } },
-        run: async (params) => {
-          const ref = params['ref'] as Record<string, unknown>;
+        admit: (params) => checkPermitted(params['ref'] as ActionRef),
 
-          checkPermitted(ref);
-
-          // The authority validates the rest of the ref itself; it trusts none of it.
-          const result = await authority.execute(ref as never, {
+        // The authority checks the ref again itself; it trusts none of it.
+        run: (params): Promise<ExecuteResult> =>
+          authority.execute(params['ref'] as ActionRef, {
             cancel: cancel.signal,
             interrupt: interrupt.signal,
-          });
+          }),
 
-          return { result };
-        },
+        slim: withoutData,
       },
     ],
   ]);
@@ -555,7 +483,12 @@ export function serve(opts: ServeOptions): ServeHandle {
   const readEnvelope = (
     line: Buffer
   ):
-    | { readonly id: WireId; readonly method: unknown; readonly params: unknown }
+    | {
+        readonly id: WireId;
+        readonly method: unknown;
+        readonly params: unknown;
+        readonly extra: string | undefined;
+      }
     | { readonly fault: WireErrorCode; readonly message: string } => {
     let parsed: unknown;
 
@@ -582,12 +515,18 @@ export function serve(opts: ServeOptions): ServeHandle {
       };
     }
 
-    return { id, method: parsed['method'], params: parsed['params'] };
+    const extra = Object.keys(parsed).find((key) => !ENVELOPE_KEYS.has(key));
+
+    return { id, method: parsed['method'], params: parsed['params'], extra };
   };
 
-  /** A fault the server cannot pin on one request ends the connection. */
+  /**
+   * A fault the server cannot pin on one request ends the connection. Its `id: null` line
+   * is held back until everything already started has answered, so it is always the last
+   * line and a client can read it as "nothing else is coming".
+   */
   const endOnFault = (code: WireErrorCode, message: string): void => {
-    fail(null, code, message);
+    fault ??= { code, message };
     drain('fault', SERVE_EXIT.fault);
   };
 
@@ -621,10 +560,38 @@ export function serve(opts: ServeOptions): ServeHandle {
       return;
     }
 
-    const method = typeof envelope.method === 'string' ? methods.get(envelope.method) : undefined;
+    const name = typeof envelope.method === 'string' ? envelope.method : '';
+    const method = methods.get(name);
 
     if (!method) {
-      fail(id, 'unknown_method', `unknown method: ${String(envelope.method).slice(0, 64)}`);
+      fail(
+        id,
+        'unknown_method',
+        'rejected',
+        `unknown method: ${String(envelope.method).slice(0, 64)}`
+      );
+
+      return;
+    }
+
+    if (envelope.extra !== undefined) {
+      fail(
+        id,
+        'invalid_request',
+        'rejected',
+        `a request has id, method and params, not "${envelope.extra.slice(0, 64)}"`
+      );
+
+      return;
+    }
+
+    let params: Params;
+
+    try {
+      params = checkParams(name, envelope.params);
+      method.admit?.(params);
+    } catch (err) {
+      failFrom(id, err, 'rejected');
 
       return;
     }
@@ -632,15 +599,15 @@ export function serve(opts: ServeOptions): ServeHandle {
     let outcome: unknown;
 
     try {
-      outcome = method.run(checkParams(envelope.params, method.params));
+      outcome = method.run(params);
     } catch (err) {
-      failFrom(id, err);
+      failFrom(id, err, 'failed');
 
       return;
     }
 
     if (!(outcome instanceof Promise)) {
-      respond(id, outcome);
+      respond(id, outcome, method.slim);
 
       return;
     }
@@ -649,8 +616,8 @@ export function serve(opts: ServeOptions): ServeHandle {
 
     outcome
       .then(
-        (result) => respond(id, result),
-        (err) => failFrom(id, err)
+        (result) => respond(id, result, method.slim),
+        (err) => failFrom(id, err, 'failed')
       )
       .finally(() => {
         running.delete(key);
@@ -666,8 +633,7 @@ export function serve(opts: ServeOptions): ServeHandle {
     }
 
     const behind =
-      queue.length + running.size >= limits.maxInFlight ||
-      writer.queuedBytes > outputHighWater;
+      queue.length + running.size >= limits.maxInFlight || writer.queuedBytes > outputHighWater;
 
     if (behind) {
       input.pause();
@@ -686,6 +652,10 @@ export function serve(opts: ServeOptions): ServeHandle {
     }
 
     finished = true;
+
+    if (fault) {
+      fail(null, fault.code, 'rejected', fault.message);
+    }
 
     const summary: ServeSummary = { reason, exitCode, answered };
 
@@ -744,7 +714,12 @@ export function serve(opts: ServeOptions): ServeHandle {
         const envelope = canAnswer && 'line' in item ? readEnvelope(item.line) : null;
 
         if (envelope && 'id' in envelope) {
-          fail(envelope.id, 'shutting_down', 'the server is stopping; this request never ran');
+          fail(
+            envelope.id,
+            'shutting_down',
+            'rejected',
+            'the server is stopping; this request never ran'
+          );
         }
       }
     }

@@ -1,16 +1,20 @@
-import type { ActionRef, ExecuteResult, Op } from './actions.js';
-import type { SchemaVersion } from './model.js';
+import type { ActionRef, ExecuteResult, MutatingOpKind } from './actions.js';
+import type { InfraPlanChange, SchemaVersion } from './model.js';
 
 /**
  * The `ae serve --stdio` envelope: one JSON object per line in each direction, UTF-8, split
  * on 0x0A. It is deliberately not JSON-RPC. A refusal from the authority is a result, not an
  * error, and a client that maps errors to exceptions must not be able to lose one.
  *
- * Two rules a client can rely on:
+ * The published form of everything here is `contract/agentic-1.schema.json`. The server
+ * checks requests against that file, and the tests check every response against it.
+ *
+ * Three rules a client can rely on:
  *
  * 1. Every accepted request gets exactly one response line carrying its `id`.
- * 2. A response with `id: null` means the connection is ending because the server could not
- *    tell what it was sent. Anything still unanswered never ran.
+ * 2. A response with `id: null` is the last line the server writes. Every request it started
+ *    was answered before it; anything still unanswered never ran.
+ * 3. `error.phase` says whether a failed request started, whatever its `code` is.
  */
 
 export const WIRE_METHODS = [
@@ -45,6 +49,7 @@ export type WireErrorCode =
   | 'invalid_request'
   | 'unknown_method'
   | 'bad_params'
+  // `hello` named a schema this server does not speak.
   | 'unsupported_schema'
   // The server was started without `--allow` for this op. Fixed at spawn, never by a message.
   | 'not_permitted'
@@ -55,8 +60,20 @@ export type WireErrorCode =
   | 'shutting_down'
   | 'internal_error';
 
+/**
+ * The classification a client acts on. `code` explains and may gain values; `phase` never
+ * will.
+ *
+ * - `rejected`: the server did not start the request. Nothing was read, run or changed.
+ * - `failed`: the server started it and could not answer. A read changed nothing. An
+ *   `execute` of a mutating op may have claimed a ledger sequence: read `infra.status`
+ *   before sending it again.
+ */
+export type WireErrorPhase = 'rejected' | 'failed';
+
 export interface WireError {
   readonly code: WireErrorCode;
+  readonly phase: WireErrorPhase;
   readonly message: string;
 }
 
@@ -68,8 +85,8 @@ export interface WireSuccess<R = unknown> {
 }
 
 /**
- * `ok: false` is transport only: the request never reached the code that would answer it.
- * An `ExecuteResult`, refusals included, always travels in a `WireSuccess`.
+ * `ok: false` is transport only: the request has no result. An `ExecuteResult`, refusals
+ * and failed applies included, always travels in a `WireSuccess`.
  */
 export interface WireFailure {
   readonly schema: SchemaVersion;
@@ -80,28 +97,6 @@ export interface WireFailure {
 
 export type WireResponse<R = unknown> = WireSuccess<R> | WireFailure;
 
-export type OpKind = Op['op'];
-
-/** Ops that change nothing. A server always carries these. */
-export const READ_ONLY_OPS = [
-  'diff',
-  'infra_plan',
-  'infra_drift',
-] as const satisfies readonly OpKind[];
-
-/** Ops a server carries only when its parent spawned it with `--allow <op>`. */
-export const MUTATING_OPS = [
-  'send',
-  'interrupt',
-  'approve',
-  'resume',
-  'fork',
-  'infra_apply',
-  'infra_revert',
-] as const satisfies readonly OpKind[];
-
-export type MutatingOpKind = (typeof MUTATING_OPS)[number];
-
 export interface WireLimits {
   /** Longest request line the server reads, in bytes. A longer one ends the connection. */
   readonly maxLineBytes: number;
@@ -111,9 +106,19 @@ export interface WireLimits {
   readonly maxResponseBytes: number;
 }
 
+/** Which contract a server speaks, down to the bytes of the schema file it was built with. */
+export interface WireContract {
+  readonly id: string;
+  /** Bumped by every additive change. 0 means the contract is a draft and not yet frozen. */
+  readonly revision: number;
+  /** `sha256:` and the hex digest of the schema file, as `ae schema --digest` prints it. */
+  readonly digest: string;
+}
+
 export interface WireHello {
   readonly server: 'ae';
   readonly version: string;
+  readonly contract: WireContract;
   readonly pid: number;
   /** Start time of the server process: with `pid`, names it across pid reuse. */
   readonly pidStart: string | null;
@@ -127,6 +132,50 @@ export interface WireExecuteParams {
   readonly ref: ActionRef;
 }
 
-export interface WireExecuteResult {
-  readonly result: ExecuteResult;
+/** The result of `execute` is the `ExecuteResult` itself. */
+export type WireExecuteResult = ExecuteResult;
+
+export type HeadStatus = 'none' | 'applied' | 'failed' | 'unknown' | 'in_progress' | 'in_doubt';
+
+export interface InfraStackRecord {
+  readonly stack: string;
+  readonly provider: string;
+  /** Canonical directory holding the declarative spec. Display only. */
+  readonly specRoot: string;
+  readonly createdAtMs: number;
+}
+
+/**
+ * One ledger sequence as a surface sees it. This is a view: how the ledger stores a
+ * sequence (its files, the writer's pid, the spec manifest) is not part of the contract.
+ */
+export interface InfraRevision {
+  readonly seq: number;
+  readonly op: 'infra_apply' | 'infra_revert';
+  readonly planHash: string;
+  readonly status: 'applied' | 'failed' | 'unknown' | 'in_progress' | 'in_doubt';
+  readonly startedAtMs: number;
+  /** Absent until the sequence has an outcome. */
+  readonly finishedAtMs?: number;
+  /** For a revert: the revision whose spec the stack was converged to. */
+  readonly targetRevision?: number;
+  readonly summary: { readonly add: number; readonly change: number; readonly destroy: number };
+  readonly changes: readonly InfraPlanChange[];
+  /** The provider was asked to stop before it finished. */
+  readonly interrupted?: boolean;
+  readonly detail?: string;
+  /** Which surface asked (`cli`, `serve-stdio`, ...). */
+  readonly surface?: string;
+}
+
+export interface InfraStackStatus {
+  readonly stack: InfraStackRecord;
+  /** Sequence of the last intent: the value a mutating ref must carry as `stateVersion`. */
+  readonly stateVersion: number;
+  readonly head: HeadStatus;
+  readonly revisions: readonly InfraRevision[];
+}
+
+export interface InfraStatusResult {
+  readonly status: InfraStackStatus;
 }

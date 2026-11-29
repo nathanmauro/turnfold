@@ -13,6 +13,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { holdToContract } from '../../core/test/helpers/contract.mjs';
 import { createAuthority, parseTerraformPlan, terraformProvider } from '../dist/index.js';
 
 /**
@@ -61,8 +62,8 @@ const ACTION_IDS = {
 function makeRef(op, stateVersion = 0, confirmToken = undefined) {
   return {
     actionId: ACTION_IDS[op.op],
-    subject: 'infra://stack/tf-demo',
-    target: { stack: 'tf-demo' },
+    subject: { kind: 'stack', uri: 'infra://stack/tf-demo' },
+    target: { kind: 'stack', stack: 'tf-demo' },
     op,
     stateVersion,
     argsHash: '',
@@ -143,10 +144,13 @@ test('real Terraform: plan, hash-bound apply, drift, fail-closed refusal and rev
   mkdirSync(PLUGIN_CACHE, { recursive: true });
   writeFileSync(mainTf, HEADER);
 
-  const authority = createAuthority({
-    stateDir: join(root, 'state'),
-    providers: { terraform: terraformProvider({ env }) },
-  });
+  // Results from the real provider are held to the published schema too.
+  const authority = holdToContract(
+    createAuthority({
+      stateDir: join(root, 'state'),
+      providers: { terraform: terraformProvider({ env }) },
+    })
+  );
 
   try {
     await authority.initStack({ stack: 'tf-demo', provider: 'terraform', specRoot });
@@ -159,7 +163,7 @@ test('real Terraform: plan, hash-bound apply, drift, fail-closed refusal and rev
   const plan = async () => {
     const res = await authority.execute(makeRef({ op: 'infra_plan' }));
 
-    assert.equal(res.ok, true, JSON.stringify(res));
+    assert.equal(res.outcome, 'done', JSON.stringify(res));
 
     return res.data;
   };
@@ -214,7 +218,7 @@ test('real Terraform: plan, hash-bound apply, drift, fail-closed refusal and rev
   await t.test('apply runs only with the token for this plan and records revision 1', async () => {
     const applied = await applyConfirmed();
 
-    assert.equal(applied.ok, true, JSON.stringify(applied));
+    assert.equal(applied.outcome, 'done', JSON.stringify(applied));
     assert.equal(applied.receipt.seq, 1);
     assert.equal(live('a.txt'), 'one');
 
@@ -289,8 +293,8 @@ test('real Terraform: plan, hash-bound apply, drift, fail-closed refusal and rev
       )
     );
 
-    assert.equal(reverted.ok, true, JSON.stringify(reverted));
-    assert.equal(reverted.receipt.kind, 'revert');
+    assert.equal(reverted.outcome, 'done', JSON.stringify(reverted));
+    assert.equal(reverted.receipt.op, 'infra_revert');
     assert.equal(reverted.receipt.seq, 4);
     assert.equal(live('a.txt'), 'one');
     assert.equal(live('b.txt'), null);

@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
+import { assertResponse } from '../../../core/test/helpers/contract.mjs';
 
 export const SERVE_CHILD = fileURLToPath(new URL('./serve-child.mjs', import.meta.url));
 export const AE_BIN = fileURLToPath(new URL('../../dist/cli.js', import.meta.url));
@@ -17,8 +18,8 @@ const ACTION_IDS = {
 export function makeRef(op, stateVersion = 0, confirmToken = undefined, stack = 'demo') {
   return {
     actionId: ACTION_IDS[op.op],
-    subject: `infra://stack/${stack}`,
-    target: { stack },
+    subject: { kind: 'stack', uri: `infra://stack/${stack}` },
+    target: { kind: 'stack', stack },
     op,
     stateVersion,
     argsHash: '',
@@ -28,13 +29,27 @@ export function makeRef(op, stateVersion = 0, confirmToken = undefined, stack = 
 
 /**
  * Speaks the wire to anything with an input to write and an output to read: reads lines,
- * checks every one is a well-formed response, and matches them to requests by id.
+ * holds every one to the published schema, and matches them to requests by id.
  */
 export function wireClient(input, output) {
   const lines = [];
   const waiting = new Map();
+  const methods = new Map();
   let nextId = 1;
   let rest = '';
+
+  /** Remembers which method each id asked for, so its result can be checked. */
+  const note = (bytes) => {
+    for (const line of String(bytes).split('\n')) {
+      try {
+        const request = JSON.parse(line);
+
+        methods.set(JSON.stringify(request.id), request.method);
+      } catch {
+        // A test writes things that are not requests on purpose.
+      }
+    }
+  };
 
   output.setEncoding('utf8');
 
@@ -52,9 +67,8 @@ export function wireClient(input, output) {
 
       rest = rest.slice(newline + 1);
 
-      // Every line the server writes is a response in the one schema.
-      assert.equal(response.schema, 'agentic/1');
-      assert.equal(typeof response.ok, 'boolean');
+      // Every line the server writes is a response in the one schema, result included.
+      assertResponse(response, methods.get(JSON.stringify(response.id)));
       assert.equal('result' in response, response.ok);
       assert.equal('error' in response, !response.ok);
 
@@ -79,9 +93,14 @@ export function wireClient(input, output) {
     responseFor,
 
     /** Writes raw bytes: for requests the protocol does not allow. */
-    raw: (text) => input.write(text),
+    raw: (text) => {
+      note(text);
+
+      return input.write(text);
+    },
 
     send(method, params, id = nextId++) {
+      methods.set(JSON.stringify(id), method);
       input.write(`${JSON.stringify({ id, method, ...(params ? { params } : {}) })}\n`);
 
       return responseFor(id);
@@ -96,9 +115,7 @@ export function wireClient(input, output) {
       return response.result;
     },
 
-    async execute(ref) {
-      return (await client.call('execute', { ref })).result;
-    },
+    execute: (ref) => client.call('execute', { ref }),
 
     end: () => input.end(),
   };

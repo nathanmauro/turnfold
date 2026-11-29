@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { holdToContract } from '../../core/test/helpers/contract.mjs';
 import { StackLedger, createAuthority, specDigest } from '../dist/index.js';
 import {
   applyCount,
@@ -26,8 +27,8 @@ const ACTION_IDS = {
 function makeRef(op, stateVersion = 0, confirmToken = undefined, stack = 'demo') {
   return {
     actionId: ACTION_IDS[op.op],
-    subject: `infra://stack/${stack}`,
-    target: { stack },
+    subject: { kind: 'stack', uri: `infra://stack/${stack}` },
+    target: { kind: 'stack', stack },
     op,
     stateVersion,
     argsHash: '',
@@ -62,10 +63,13 @@ async function makeWorld(t, files = { 'a.txt': '1' }, providerOpts = {}) {
 
   await world.authority.initStack({ stack: 'demo', provider: 'fake', specRoot: world.specRoot });
 
+  // Every result the authority returns in these tests is held to the published schema.
+  holdToContract(world.authority);
+
   world.plan = async () => {
     const res = await world.authority.execute(makeRef({ op: 'infra_plan' }));
 
-    assert.equal(res.ok, true);
+    assert.equal(res.outcome, 'done');
 
     return res.data;
   };
@@ -127,7 +131,7 @@ test('plan -> apply needs a confirmation bound to the plan, then applies and rec
   const op = { op: 'infra_apply', planHash: plan.planHash };
   const asked = await world.authority.execute(makeRef(op, 0));
 
-  assert.equal(asked.ok, false);
+  assert.equal(asked.outcome, 'refused');
   assert.equal(asked.reason, 'needs_confirmation');
   assert.equal(typeof asked.confirmToken, 'string');
   assert.equal(asked.data.planHash, plan.planHash);
@@ -136,13 +140,14 @@ test('plan -> apply needs a confirmation bound to the plan, then applies and rec
 
   const applied = await world.authority.execute(makeRef(op, 0, asked.confirmToken));
 
-  assert.equal(applied.ok, true);
+  assert.equal(applied.outcome, 'done');
   assert.deepEqual(applied.receipt, {
-    status: 'applied',
+    kind: 'infra',
     stack: 'demo',
     seq: 1,
-    kind: 'apply',
+    op: 'infra_apply',
     planHash: plan.planHash,
+    status: 'applied',
   });
   assert.deepEqual(readLive(world.liveDir), { 'a.txt': '1', 'b.txt': '2' });
   assert.deepEqual(ledgerFiles(world), ['000001.intent.json', '000001.outcome.json']);
@@ -166,7 +171,7 @@ test('plan -> apply needs a confirmation bound to the plan, then applies and rec
 test('apply is fail-closed: live state moving after the confirmation refuses plan_drifted', async (t) => {
   const world = await makeWorld(t, { 'a.txt': '1' });
 
-  assert.equal((await world.applyConfirmed()).ok, true);
+  assert.equal((await world.applyConfirmed()).outcome, 'done');
 
   writeSpec(world.specRoot, { 'a.txt': '1', 'b.txt': '2' });
 
@@ -181,7 +186,7 @@ test('apply is fail-closed: live state moving after the confirmation refuses pla
 
   const refused = await world.authority.execute(makeRef(op, 1, asked.confirmToken));
 
-  assert.equal(refused.ok, false);
+  assert.equal(refused.outcome, 'refused');
   assert.equal(refused.reason, 'plan_drifted');
   assert.equal(refused.receipt, undefined);
   assert.equal(refused.confirmToken, undefined);
@@ -237,14 +242,14 @@ test('a spec edit after planning refuses plan_drifted; a spec edit during planni
 
   const racing = await world.authority.execute(makeRef({ op: 'infra_plan' }));
 
-  assert.equal(racing.ok, false);
+  assert.equal(racing.outcome, 'refused');
   assert.equal(racing.reason, 'plan_drifted');
 });
 
 test('a confirm token is single-use, expires, and is bound to op, plan and state version', async (t) => {
   const world = await makeWorld(t, { 'a.txt': '1' });
 
-  assert.equal((await world.applyConfirmed()).ok, true);
+  assert.equal((await world.applyConfirmed()).outcome, 'done');
 
   writeSpec(world.specRoot, { 'a.txt': '2' });
 
@@ -306,8 +311,8 @@ test('a confirm token is single-use, expires, and is bound to op, plan and state
   const first = await world.authority.execute(makeRef(applyOp, 1, token));
   const second = await world.authority.execute(makeRef(applyOp, 1, token));
 
-  assert.equal(first.ok, true);
-  assert.equal(second.ok, false);
+  assert.equal(first.outcome, 'done');
+  assert.equal(second.outcome, 'refused');
   assert.equal(applyCount(world.metaDir), 2);
 });
 
@@ -315,7 +320,7 @@ test('a ref for an older state version is refused stale_state', async (t) => {
   const world = await makeWorld(t, { 'a.txt': '1' });
   const early = await world.plan();
 
-  assert.equal((await world.applyConfirmed()).ok, true);
+  assert.equal((await world.applyConfirmed()).outcome, 'done');
 
   writeSpec(world.specRoot, { 'a.txt': '1', 'b.txt': '2' });
 
@@ -332,9 +337,9 @@ test('a failed apply is not a refusal: it carries a receipt and moves the state 
   const world = await makeWorld(t, { 'a.txt': '1', 'b.txt': '2' }, { failOn: 'b.txt' });
   const failed = await world.applyConfirmed();
 
-  assert.equal(failed.ok, false);
+  assert.equal(failed.outcome, 'failed');
   assert.equal(failed.reason, 'apply_failed');
-  assert.equal(failed.receipt.status, 'apply_failed');
+  assert.equal(failed.receipt.status, 'failed');
   assert.equal(failed.receipt.seq, 1);
   assert.match(failed.detail, /could not create file\.b\.txt/);
 
@@ -405,7 +410,7 @@ test('a writer that dies mid-apply leaves the stack in doubt, and the ledger say
   // The next mutator records the unknown outcome before it does anything else.
   writeSpec(world.specRoot, { 'a.txt': '2' });
 
-  assert.equal((await world.applyConfirmed()).ok, true);
+  assert.equal((await world.applyConfirmed()).outcome, 'done');
 
   const outcome = JSON.parse(
     readFileSync(join(world.stateDir, 'infra', 'demo', 'ledger', '000001.outcome.json'), 'utf8')
@@ -430,7 +435,9 @@ test('eight processes confirming the same token: exactly one applies', async (t)
   };
 
   const children = await Promise.all(Array.from({ length: 8 }, () => runChild(input)));
-  const winners = children.filter((child) => child.result?.ok === true && child.result.receipt);
+  const winners = children.filter(
+    (child) => child.result?.outcome === 'done' && child.result.receipt
+  );
 
   assert.equal(winners.length, 1);
   assert.equal(applyCount(world.metaDir), 1);
@@ -449,7 +456,7 @@ test('eight processes confirming the same token: exactly one applies', async (t)
 test('revert converges to an earlier revision in two confirmed steps and is a new revision', async (t) => {
   const world = await makeWorld(t, { 'a.txt': '1' });
 
-  assert.equal((await world.applyConfirmed()).ok, true);
+  assert.equal((await world.applyConfirmed()).outcome, 'done');
 
   const revisionOne = readFileSync(join(world.specRoot, 'spec.json'));
 
@@ -457,7 +464,7 @@ test('revert converges to an earlier revision in two confirmed steps and is a ne
 
   const second = await world.applyConfirmed();
 
-  assert.equal(second.ok, true);
+  assert.equal(second.outcome, 'done');
 
   // Revision 2 exists to go back from, but it deletes nothing, so it was reversible.
   assert.equal(second.data.reversible, true);
@@ -533,8 +540,8 @@ test('revert converges to an earlier revision in two confirmed steps and is a ne
   };
   const reverted = await world.authority.execute(makeRef(revertOp, 2, crossed.confirmToken));
 
-  assert.equal(reverted.ok, true);
-  assert.equal(reverted.receipt.kind, 'revert');
+  assert.equal(reverted.outcome, 'done');
+  assert.equal(reverted.receipt.op, 'infra_revert');
   assert.equal(reverted.receipt.seq, 3);
   assert.deepEqual(readLive(world.liveDir), { 'a.txt': '1' });
 
@@ -561,7 +568,7 @@ test('revert converges to an earlier revision in two confirmed steps and is a ne
     makeRef({ op: 'infra_revert', targetRevision: 3 }, 3)
   );
 
-  assert.equal(declined.ok, true);
+  assert.equal(declined.outcome, 'done');
   assert.equal(declined.receipt, undefined);
   assert.deepEqual(readFileSync(join(world.specRoot, 'spec.json')), revisionOne);
   assert.equal(world.authority.status('demo').stateVersion, 3);
@@ -577,7 +584,7 @@ test('the wire names a stack, never a path: unregistered or malformed targets ar
   assert.match(unknown.detail, /unknown_stack/);
 
   for (const stack of ['../demo', '/etc', 'Demo', '', 'a/b']) {
-    const res = await exec({ ...makeRef({ op: 'infra_plan' }), target: { stack } });
+    const res = await exec({ ...makeRef({ op: 'infra_plan' }), target: { kind: 'stack', stack } });
 
     assert.equal(res.reason, 'unsupported', `stack ${JSON.stringify(stack)}`);
   }
@@ -592,7 +599,7 @@ test('the wire names a stack, never a path: unregistered or malformed targets ar
   // A session target, a mismatched action id and a non-infra op are all refused.
   const sessionTarget = await exec({
     ...makeRef({ op: 'infra_plan' }),
-    target: { session: 'agent://claude/abc' },
+    target: { kind: 'session', session: 'agent://claude/abc' },
   });
   const mismatched = await exec({
     ...makeRef({ op: 'infra_apply', planHash: 'x' }),
@@ -660,7 +667,7 @@ test('a cancel before the claim refuses cancelled and leaves no ledger record', 
 
   const early = await world.authority.execute(makeRef(op, 0, token), { cancel: gone.signal });
 
-  assert.equal(early.ok, false);
+  assert.equal(early.outcome, 'refused');
   assert.equal(early.reason, 'cancelled');
   assert.equal(early.receipt, undefined);
   assert.equal(early.confirmToken, undefined);
@@ -762,7 +769,7 @@ test('the last moment a cancel counts is the claim; after it the apply runs to i
 
   writeSpec(specRoot, { 'a.txt': '1' });
 
-  const authority = createAuthority({ stateDir, providers: { fake: provider } });
+  const authority = holdToContract(createAuthority({ stateDir, providers: { fake: provider } }));
   const world = { stateDir };
 
   await authority.initStack({ stack: 'demo', provider: 'fake', specRoot });
@@ -813,7 +820,7 @@ test('the last moment a cancel counts is the claim; after it the apply runs to i
 
   const applied = await running;
 
-  assert.equal(applied.ok, true);
+  assert.equal(applied.outcome, 'done');
   assert.equal(applied.receipt.status, 'applied');
   assert.equal(readEvents(metaDir).at(-1).event, 'apply-end');
   assert.deepEqual(readLive(liveDir), { 'a.txt': '1' });
@@ -849,7 +856,7 @@ test('two applies at once in one process: one runs, the other is refused owned_e
 
   const refused = await second;
 
-  assert.equal(refused.ok, false);
+  assert.equal(refused.outcome, 'refused');
   assert.equal(refused.reason, 'owned_elsewhere');
   assert.equal(refused.receipt, undefined);
   assert.equal((await revert).reason, 'owned_elsewhere');
@@ -859,12 +866,12 @@ test('two applies at once in one process: one runs, the other is refused owned_e
 
   const applied = await first;
 
-  assert.equal(applied.ok, true);
+  assert.equal(applied.outcome, 'done');
   assert.equal(applied.receipt.seq, 1);
 
   const after = await read;
 
-  assert.equal(after.ok, true);
+  assert.equal(after.outcome, 'done');
   assert.equal(after.data.stateVersion, 1);
   assert.deepEqual(after.data.changes, []);
 
@@ -946,7 +953,7 @@ test('a provider that outlives its writer keeps the stack owned until it exits, 
   assert.deepEqual(ledgerFiles(world), ['000001.child.json', '000001.intent.json']);
 
   // Reads are not refused: a plan against a stack mid-apply is still a true plan.
-  assert.equal((await world.authority.execute(makeRef({ op: 'infra_plan' }))).ok, true);
+  assert.equal((await world.authority.execute(makeRef({ op: 'infra_plan' }))).outcome, 'done');
 
   // Let the orphan finish. It changes live state with nobody left to record an outcome.
   writeFileSync(releaseFile, '');
@@ -971,7 +978,7 @@ test('a provider that outlives its writer keeps the stack owned until it exits, 
 
   const next = await world.applyConfirmed();
 
-  assert.equal(next.ok, true);
+  assert.equal(next.outcome, 'done');
   assert.equal(next.receipt.seq, 2);
   assert.deepEqual(readLive(world.liveDir), { 'a.txt': '2' });
   assert.equal(applyCount(world.metaDir), 2);
@@ -980,7 +987,7 @@ test('a provider that outlives its writer keeps the stack owned until it exits, 
 test('a reused pid is not mistaken for the writer or the provider it replaced', async (t) => {
   const world = await makeWorld(t, { 'a.txt': '1' });
 
-  assert.equal((await world.applyConfirmed()).ok, true);
+  assert.equal((await world.applyConfirmed()).outcome, 'done');
 
   // An open intent whose writer pid and provider pid both belong to live processes that
   // started at some other time: this process, standing in for a pid the kernel reused.

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { rmSync } from 'node:fs';
 import test from 'node:test';
+import { assertDocument } from '../../core/test/helpers/contract.mjs';
 import { runCli } from '../dist/cli.js';
 import { createFixtureRoot } from './helpers/fixture-root.mjs';
 
@@ -34,9 +35,8 @@ test('ae CLI end-to-end: sessions, commands, copy-cmd, copy-out, explain, doctor
     const sRes = invoke(['sessions', '--limit', '5', '--json'], root);
 
     assert.equal(sRes.code, 0, sRes.stderr);
-    const sJson = JSON.parse(sRes.stdout);
+    const sJson = assertDocument('sessions', sRes.stdout);
 
-    assert.equal(sJson.schema, 'agentic/1');
     assert.equal(sJson.sessions.length, 1);
     assert.equal(sJson.sessions[0].title.text, 'CLI Test Session');
 
@@ -44,20 +44,23 @@ test('ae CLI end-to-end: sessions, commands, copy-cmd, copy-out, explain, doctor
     const cRes = invoke(['commands', sid, '--json'], root);
 
     assert.equal(cRes.code, 0, cRes.stderr);
-    const cJson = JSON.parse(cRes.stdout);
+    const cJson = assertDocument('commands', cRes.stdout);
 
-    assert.equal(cJson.schema, 'agentic/1');
     assert.equal(cJson.commands.length, 2);
-    assert.equal(cJson.commands[0].effectiveCwd, '/tmp/work');
-    assert.equal(cJson.commands[0].label, 'ls -la');
+    assert.equal(cJson.commands[0].index, 1);
+    assert.equal(cJson.commands[0].command.effectiveCwd, '/tmp/work');
+    assert.equal(cJson.commands[0].command.label, 'ls -la');
 
+    // The index is a command's place on its branch, so a filter does not renumber it.
     const failRes = invoke(['commands', sid, '--failed', '--json'], root);
+    const failed = assertDocument('commands', failRes.stdout).commands;
 
-    assert.equal(JSON.parse(failRes.stdout).commands.length, 1);
+    assert.equal(failed.length, 1);
+    assert.equal(failed[0].index, 2);
 
     const subRes = invoke(['commands', sid, '--subagents', '--json'], root);
 
-    assert.equal(JSON.parse(subRes.stdout).commands.length, 3);
+    assert.equal(assertDocument('commands', subRes.stdout).commands.length, 3);
 
     // 3. copy-cmd copies RAW command (never stripped label!)
     const copyCmd = invoke(['copy-cmd', sid, '1', '--stdout'], root);
@@ -82,9 +85,8 @@ test('ae CLI end-to-end: sessions, commands, copy-cmd, copy-out, explain, doctor
     const expRes = invoke(['explain', sid, '1', '--json'], root);
 
     assert.equal(expRes.code, 0);
-    const expJson = JSON.parse(expRes.stdout);
+    const expJson = assertDocument('explain', expRes.stdout);
 
-    assert.equal(expJson.schema, 'agentic/1');
     assert.equal(expJson.command.whatItIs.source, 'agent_claim');
     assert.equal(expJson.command.effectiveCwd, '/tmp/work');
     assert.ok(expJson.actions.some((a) => a.id === 'copyCommand'));
@@ -93,9 +95,8 @@ test('ae CLI end-to-end: sessions, commands, copy-cmd, copy-out, explain, doctor
     const docRes = invoke(['doctor', '--recent', '10', '--json'], root);
 
     assert.equal(docRes.code, 0);
-    const docJson = JSON.parse(docRes.stdout);
+    const docJson = assertDocument('doctor', docRes.stdout);
 
-    assert.equal(docJson.schema, 'agentic/1');
     assert.equal(docJson.conservationOk, true);
     assert.equal(docJson.conservationFailures, 0);
   } finally {

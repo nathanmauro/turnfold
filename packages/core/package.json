@@ -11,6 +11,10 @@
     "./fold": {
       "types": "./dist/fold/index.d.ts",
       "import": "./dist/fold/index.js"
+    },
+    "./contract": {
+      "types": "./dist/contract/index.d.ts",
+      "import": "./dist/contract/index.js"
     }
   },
   "files": [

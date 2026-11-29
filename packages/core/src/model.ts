@@ -341,6 +341,7 @@ export interface InfraPlanArtifact {
 
 /** What `infra_drift` reports. `pending` means the spec has edits that were never applied. */
 export interface InfraDriftReport {
+  readonly kind: 'infra_drift';
   readonly stack: string;
   readonly status: 'in_sync' | 'drifted' | 'pending';
   readonly plan: InfraPlanArtifact;
