@@ -215,7 +215,12 @@ function summarize(changes: readonly InfraChange[]): InfraPlanArtifact['summary'
   let destroy = 0;
 
   for (const entry of changes) {
-    // A replace counts once as an add and once as a destroy, the way Terraform reports it.
+    // Terraform's own summary counts resources only, and a replace once as an add and once
+    // as a destroy.
+    if (entry.output) {
+      continue;
+    }
+
     add += entry.actions.includes('create') ? 1 : 0;
     change += entry.actions.includes('update') ? 1 : 0;
     destroy += entry.actions.includes('delete') ? 1 : 0;

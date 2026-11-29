@@ -18,6 +18,8 @@ export interface InfraChange {
   readonly actions: readonly InfraChangeAction[];
   /** Display-safe one-liner. Names what changes, never a value. */
   readonly summary?: string;
+  /** An output, not a resource: listed with the changes, never counted in a plan's summary. */
+  readonly output?: true;
   /**
    * sha256 of the unredacted change, unknown-value markers included. It feeds the plan hash
    * and never leaves the authority: a plain hash of a low-entropy secret is a guessing oracle.

@@ -212,6 +212,23 @@ test('ae serve reads Codex threads with the methods and shapes it already has', 
   assert.ok(listed.sessions.some((row) => row.uri === uri));
   assert.ok(listed.sessions.some((row) => row.nativeId === sid));
 
+  // A request may keep one harness; one the server does not read lists none, and a name no
+  // harness has is not a request.
+  const codexOnly = await client.call('sessions', { limit: 20, harness: 'codex' });
+  const claudeOnly = await client.call('sessions', { limit: 20, harness: 'claude' });
+  const unread = await client.call('sessions', { harness: 'antigravity' });
+  const unknown = await client.send('sessions', { harness: 'gemini' });
+
+  assert.ok(codexOnly.sessions.length > 0);
+  assert.ok(codexOnly.sessions.every((row) => row.harness === 'codex'));
+  assert.deepEqual(
+    claudeOnly.sessions.map((row) => row.nativeId),
+    [sid]
+  );
+  assert.deepEqual(unread.sessions, []);
+  assert.equal(unknown.ok, false);
+  assert.equal(unknown.error.code, 'bad_params');
+
   const commands = await client.call('commands', { session: uri });
 
   assert.equal(commands.session.uri, uri);

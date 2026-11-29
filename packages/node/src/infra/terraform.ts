@@ -179,7 +179,7 @@ export function parseTerraformPlan(json: string): InfraChange[] {
     const change = toInfraChange(`output.${name}`, output);
 
     if (change) {
-      changes.push(change);
+      changes.push({ ...change, output: true });
     }
   }
 

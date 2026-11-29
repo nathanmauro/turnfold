@@ -255,10 +255,12 @@ export const CONTRACT_SCHEMA_TEXT: string = String.raw`{
           "$ref": "#/$defs/SessionUri"
         },
         "turnId": {
-          "type": "string"
+          "type": "string",
+          "description": "Opaque, like itemId: the harness's own id for the turn where it has one, otherwise one the server makes. Stable while the transcript only grows. Compare it, never parse it."
         },
         "itemId": {
-          "type": "string"
+          "type": "string",
+          "description": "Opaque: the harness's own id for the item where it has one, otherwise one the server makes. Stable while the transcript only grows. Compare it, never parse it."
         }
       },
       "required": ["session", "turnId", "itemId"]
@@ -275,6 +277,7 @@ export const CONTRACT_SCHEMA_TEXT: string = String.raw`{
         },
         "part": {
           "type": "string",
+          "description": "Which of the item's content. output reads merged, stdout and stderr; the other values are kept for content no server produces yet.",
           "x-agentic-known": ["stdout", "stderr", "merged", "raw", "diff", "image"],
           "x-agentic-unknown": null
         }
@@ -396,38 +399,46 @@ export const CONTRACT_SCHEMA_TEXT: string = String.raw`{
       "properties": {
         "inputTokens": {
           "type": ["integer", "null"],
+          "description": "Input tokens neither read from the prompt cache nor written to it. Codex counts cached input inside its own input count; the server takes it out, so a sum across harnesses means one thing.",
           "minimum": 0,
           "maximum": 9007199254740991
         },
         "outputTokens": {
           "type": ["integer", "null"],
+          "description": "Tokens the model wrote, reasoningTokens among them.",
           "minimum": 0,
           "maximum": 9007199254740991
         },
         "cacheReadTokens": {
           "type": ["integer", "null"],
+          "description": "Input tokens read from the prompt cache.",
           "minimum": 0,
           "maximum": 9007199254740991
         },
         "cacheWriteTokens": {
           "type": ["integer", "null"],
+          "description": "Input tokens written to the prompt cache.",
           "minimum": 0,
           "maximum": 9007199254740991
         },
         "reasoningTokens": {
           "type": "integer",
+          "description": "Of outputTokens, the ones spent reasoning: part of that count, never added to it. Absent when the harness does not report them apart.",
           "minimum": 0,
           "maximum": 9007199254740991
         },
         "costUsd": {
           "type": "number",
+          "description": "What the harness says the session cost, in US dollars. The server never prices tokens itself, so this is absent wherever the harness reports no cost.",
           "minimum": 0
         },
         "model": {
-          "type": "string"
+          "type": "string",
+          "description": "The model that wrote the last message counted."
         },
         "messageId": {
-          "type": "string"
+          "type": "string",
+          "description": "The harness's id for the message, when the usage is one message's. A sum over a session or a turn carries none."
         }
       },
       "required": ["inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens"]
@@ -472,10 +483,12 @@ export const CONTRACT_SCHEMA_TEXT: string = String.raw`{
           "$ref": "#/$defs/SessionTitle"
         },
         "cwd": {
-          "type": ["string", "null"]
+          "type": ["string", "null"],
+          "description": "The working directory the session last reported, or null when it reported none."
         },
         "gitBranch": {
-          "type": "string"
+          "type": "string",
+          "description": "The git branch the session last reported. Absent when it reported none."
         },
         "version": {
           "type": "string",
@@ -486,11 +499,13 @@ export const CONTRACT_SCHEMA_TEXT: string = String.raw`{
         },
         "startedAtMs": {
           "type": ["integer", "null"],
+          "description": "The earliest time stamped on a row of the session, in milliseconds since the Unix epoch, or null when no row carries one.",
           "minimum": 0,
           "maximum": 9007199254740991
         },
         "lastActivityAtMs": {
           "type": ["integer", "null"],
+          "description": "The latest time stamped on a row of the session, in milliseconds since the Unix epoch, or null when no row carries one. A write that stamps no time, such as a rename or a generated title, is not activity.",
           "minimum": 0,
           "maximum": 9007199254740991
         },
@@ -500,6 +515,7 @@ export const CONTRACT_SCHEMA_TEXT: string = String.raw`{
         },
         "turnCount": {
           "type": "integer",
+          "description": "Turns in the session, on every branch. A turn begins at a prompt, or where the harness opens one (Codex); what comes before the first is a turn of its own.",
           "minimum": 0,
           "maximum": 9007199254740991
         },
@@ -541,10 +557,12 @@ export const CONTRACT_SCHEMA_TEXT: string = String.raw`{
           "$ref": "#/$defs/SessionTitle"
         },
         "cwd": {
-          "type": ["string", "null"]
+          "type": ["string", "null"],
+          "description": "As SessionFact.cwd."
         },
         "gitBranch": {
-          "type": "string"
+          "type": "string",
+          "description": "As SessionFact.gitBranch."
         },
         "projectSlug": {
           "type": ["string", "null"],
@@ -552,6 +570,7 @@ export const CONTRACT_SCHEMA_TEXT: string = String.raw`{
         },
         "lastActivityAtMs": {
           "type": ["integer", "null"],
+          "description": "As SessionFact.lastActivityAtMs. The list is ordered by it, and a row where it is null comes after every row where it is not.",
           "minimum": 0,
           "maximum": 9007199254740991
         },
@@ -599,7 +618,8 @@ export const CONTRACT_SCHEMA_TEXT: string = String.raw`{
           "const": "running"
         },
         "background": {
-          "type": "boolean"
+          "type": "boolean",
+          "description": "The command was asked to run in the background. Codex never says, so for Codex it is false."
         }
       },
       "required": ["phase", "background"]
@@ -614,11 +634,13 @@ export const CONTRACT_SCHEMA_TEXT: string = String.raw`{
         },
         "outcome": {
           "type": "string",
+          "description": "How the command ended. denied: it was refused before it ran. interrupted: the harness says it was stopped. A command the harness left with no end is the phase unresolved, not interrupted.",
           "x-agentic-known": ["ok", "failed", "denied", "interrupted"],
           "x-agentic-unknown": "failed"
         },
         "exitCode": {
           "type": ["integer", "null"],
+          "description": "The exit code, or null when the harness does not give one. Claude gives one only for a command that failed, so null on an ok Claude command is usual.",
           "minimum": -2147483648,
           "maximum": 4294967295
         },
@@ -629,13 +651,16 @@ export const CONTRACT_SCHEMA_TEXT: string = String.raw`{
           "x-agentic-unknown": "none"
         },
         "background": {
-          "type": "boolean"
+          "type": "boolean",
+          "description": "The command was handed to the background and runs on: ok says it was handed off, not that it succeeded, and how it ends is not read."
         },
         "note": {
-          "type": "string"
+          "type": "string",
+          "description": "A short line for display, in each harness's own words. Not for parsing."
         },
         "backgroundTaskId": {
-          "type": "string"
+          "type": "string",
+          "description": "The harness's id for the background task, in that harness's own id space: two harnesses' ids name different kinds of thing."
         }
       },
       "required": ["phase", "outcome", "exitCode", "exitEvidence", "background"]
@@ -681,6 +706,7 @@ export const CONTRACT_SCHEMA_TEXT: string = String.raw`{
         },
         "source": {
           "type": "string",
+          "description": "Where the output was read: from the transcript, or from a hook payload that may have been cut (hook_clipped).",
           "x-agentic-known": ["transcript", "hook_clipped"],
           "x-agentic-unknown": "hook_clipped"
         },
@@ -690,21 +716,25 @@ export const CONTRACT_SCHEMA_TEXT: string = String.raw`{
         },
         "stdoutUnits": {
           "type": "integer",
+          "description": "Length of stdout in UTF-16 code units, as the harness recorded it, escapes included.",
           "minimum": 0,
           "maximum": 9007199254740991
         },
         "stderrUnits": {
           "type": "integer",
+          "description": "Length of stderr in UTF-16 code units, as the harness recorded it, escapes included.",
           "minimum": 0,
           "maximum": 9007199254740991
         },
         "mergedUnits": {
           "type": "integer",
+          "description": "Length of the output as one stream, as the harness recorded it: UTF-16 code units, or for output the harness moved to a side file, the size it gives for that file. Not always stdoutUnits and stderrUnits added up.",
           "minimum": 0,
           "maximum": 9007199254740991
         },
         "hasAnsi": {
-          "type": "boolean"
+          "type": "boolean",
+          "description": "The output holds a terminal escape, a C1 control or a bidi control."
         },
         "hasSpillover": {
           "type": "boolean",
@@ -751,10 +781,12 @@ export const CONTRACT_SCHEMA_TEXT: string = String.raw`{
       "description": "A one-line account of a command for a person. Display only: it never feeds a safety decision.",
       "properties": {
         "text": {
-          "type": "string"
+          "type": "string",
+          "description": "What the command is for, in a short line."
         },
         "source": {
           "type": "string",
+          "description": "Where text came from. agent_claim: the agent's own description of the command, which Claude records and Codex does not. commentary: what the agent wrote just before it. grammar: read from the command itself. none: nothing to say.",
           "x-agentic-known": ["agent_claim", "commentary", "grammar", "none"],
           "x-agentic-unknown": "none"
         }
@@ -770,7 +802,8 @@ export const CONTRACT_SCHEMA_TEXT: string = String.raw`{
           "description": "Unique among the commands of its session (sessionUri) and no further: a subagent may have run a command with the same id."
         },
         "turnId": {
-          "type": "string"
+          "type": "string",
+          "description": "The turn the command ran in, as in its ItemRef."
         },
         "sessionUri": {
           "$ref": "#/$defs/SessionUri"
@@ -786,6 +819,7 @@ export const CONTRACT_SCHEMA_TEXT: string = String.raw`{
         },
         "durationMs": {
           "type": ["integer", "null"],
+          "description": "How long the command took, in milliseconds, or null when it is not known. The harness's own measure where it keeps one (Codex); otherwise the time between the call and its result being written, which counts any wait for approval.",
           "minimum": 0,
           "maximum": 9007199254740991
         },
@@ -798,10 +832,12 @@ export const CONTRACT_SCHEMA_TEXT: string = String.raw`{
           "description": "A shortened form for display."
         },
         "program": {
-          "type": "string"
+          "type": "string",
+          "description": "The program the command runs, by file name, past variable assignments and wrappers such as sudo, env, timeout and a shell's -c. For Codex, command is the script inside its shell wrapper."
         },
         "subcommand": {
-          "type": ["string", "null"]
+          "type": ["string", "null"],
+          "description": "The word after program, for a program known to take one (git, npm, kubectl and the like). null otherwise."
         },
         "cwd": {
           "type": ["string", "null"],
@@ -813,11 +849,13 @@ export const CONTRACT_SCHEMA_TEXT: string = String.raw`{
         },
         "chainedSegments": {
           "type": "integer",
+          "description": "How many commands the line runs: each one joined by a newline, ;, &&, ||, & or a pipe counts, and setup such as cd and export does not.",
           "minimum": 0,
           "maximum": 9007199254740991
         },
         "hasSubstitution": {
-          "type": "boolean"
+          "type": "boolean",
+          "description": "The line holds a $(...) or backtick substitution outside single quotes."
         },
         "whatItIs": {
           "$ref": "#/$defs/WhatItIs"
@@ -851,11 +889,13 @@ export const CONTRACT_SCHEMA_TEXT: string = String.raw`{
         },
         "exitCode": {
           "type": ["integer", "null"],
+          "description": "The settled phase's exitCode, and null for a command that has not settled.",
           "minimum": -2147483648,
           "maximum": 4294967295
         },
         "note": {
-          "type": "string"
+          "type": "string",
+          "description": "The settled phase's note, or empty."
         },
         "output": {
           "$ref": "#/$defs/OutputFact"
@@ -907,13 +947,16 @@ export const CONTRACT_SCHEMA_TEXT: string = String.raw`{
       "description": "A bounded preview of a command's output.",
       "properties": {
         "preview": {
-          "type": "string"
+          "type": "string",
+          "description": "The output for display: the start of it in a detail view, its last non-empty line in a row. Escapes are taken out unless raw was asked for."
         },
         "stdoutPreview": {
-          "type": "string"
+          "type": "string",
+          "description": "stdout on its own, cut as preview is. Present only when the streams were recorded apart and the server read them apart."
         },
         "stderrPreview": {
-          "type": "string"
+          "type": "string",
+          "description": "stderr on its own, cut as preview is. Present only when the streams were recorded apart and the server read them apart."
         },
         "shownUnits": {
           "type": "integer",
@@ -932,10 +975,12 @@ export const CONTRACT_SCHEMA_TEXT: string = String.raw`{
           "description": "The preview is all of the output."
         },
         "truncatedByPreview": {
-          "type": "boolean"
+          "type": "boolean",
+          "description": "The preview shows less than the text it was cut from. In a row that is so for any output of more than one line."
         },
         "sourceComplete": {
-          "type": "boolean"
+          "type": "boolean",
+          "description": "The server has the whole output: false when the harness itself cut it, or moved it to a side file the server cannot read."
         },
         "fullHandle": {
           "$ref": "#/$defs/BlobHandle"
@@ -1470,10 +1515,12 @@ export const CONTRACT_SCHEMA_TEXT: string = String.raw`{
           "const": "present_text"
         },
         "title": {
-          "type": "string"
+          "type": "string",
+          "description": "One line naming what is shown."
         },
         "text": {
-          "type": "string"
+          "type": "string",
+          "description": "What to show, over as many lines as it needs."
         },
         "spokenText": {
           "type": "string",
@@ -1570,7 +1617,8 @@ export const CONTRACT_SCHEMA_TEXT: string = String.raw`{
           "$ref": "#/$defs/ActionId"
         },
         "label": {
-          "type": "string"
+          "type": "string",
+          "description": "A one-line label in English, for display. Not for parsing."
         },
         "subject": {
           "$ref": "#/$defs/ActionSubject"
@@ -1589,38 +1637,44 @@ export const CONTRACT_SCHEMA_TEXT: string = String.raw`{
     },
     "InfraPlanChange": {
       "type": "object",
-      "description": "One resource a plan would change.",
+      "description": "One resource or output a plan would change.",
       "properties": {
         "address": {
-          "type": "string"
+          "type": "string",
+          "description": "The provider's address for what changes, cleaned for display as rule 19 says. A Terraform output is output.<name>."
         },
         "action": {
           "type": "string",
+          "description": "replace is a delete and a create. A Terraform forget, which stops managing a resource without destroying it, is shown and counted as a delete.",
           "x-agentic-known": ["create", "update", "delete", "replace", "adopt"],
           "x-agentic-unknown": "replace"
         },
         "summary": {
-          "type": "string"
+          "type": "string",
+          "description": "For an update, the names of the attributes that change, never their values. Free text for display."
         }
       },
       "required": ["address", "action"]
     },
     "InfraPlanSummary": {
       "type": "object",
-      "description": "How many resources a plan adds, changes and destroys. A replace counts as one add and one destroy; an adopt counts as none of the three.",
+      "description": "How many resources a plan adds, changes and destroys, as Terraform counts them: outputs are not counted, a replace counts as one add and one destroy, and an adopt as none of the three.",
       "properties": {
         "add": {
           "type": "integer",
+          "description": "Resources the plan creates.",
           "minimum": 0,
           "maximum": 9007199254740991
         },
         "change": {
           "type": "integer",
+          "description": "Resources the plan updates in place.",
           "minimum": 0,
           "maximum": 9007199254740991
         },
         "destroy": {
           "type": "integer",
+          "description": "Resources the plan deletes.",
           "minimum": 0,
           "maximum": 9007199254740991
         }
@@ -1636,7 +1690,8 @@ export const CONTRACT_SCHEMA_TEXT: string = String.raw`{
           "const": "infra_plan"
         },
         "id": {
-          "type": "string"
+          "type": "string",
+          "description": "A fresh id each time a plan is made. planHash, not id, names what was planned."
         },
         "producedBy": {
           "$ref": "#/$defs/ItemRef",
@@ -1673,6 +1728,7 @@ export const CONTRACT_SCHEMA_TEXT: string = String.raw`{
         },
         "changes": {
           "type": "array",
+          "description": "Resources and outputs together, sorted by address. What changes nothing is left out.",
           "items": {
             "$ref": "#/$defs/InfraPlanChange"
           }
@@ -1777,6 +1833,7 @@ export const CONTRACT_SCHEMA_TEXT: string = String.raw`{
         },
         "seq": {
           "type": "integer",
+          "description": "The ledger sequence the op claimed, as in InfraRevision.seq.",
           "minimum": 1,
           "maximum": 9007199254740991
         },
@@ -1849,7 +1906,8 @@ export const CONTRACT_SCHEMA_TEXT: string = String.raw`{
           "$ref": "#/$defs/RefusalCode"
         },
         "detail": {
-          "type": "string"
+          "type": "string",
+          "description": "Why, for a person. With plan_failed it is what the provider wrote. Free text: a client branches on reason, never on this."
         },
         "confirmToken": {
           "$ref": "#/$defs/ConfirmToken",
@@ -1894,7 +1952,8 @@ export const CONTRACT_SCHEMA_TEXT: string = String.raw`{
           "$ref": "#/$defs/Receipt"
         },
         "detail": {
-          "type": "string"
+          "type": "string",
+          "description": "The end of what the provider wrote, at most 4000 UTF-16 code units, or the error that stopped it. May be empty."
         }
       },
       "required": ["outcome", "reason", "receipt", "detail"]
@@ -1932,6 +1991,7 @@ export const CONTRACT_SCHEMA_TEXT: string = String.raw`{
         },
         "createdAtMs": {
           "type": "integer",
+          "description": "When the stack was first registered, in milliseconds since the Unix epoch.",
           "minimum": 0,
           "maximum": 9007199254740991
         }
@@ -1950,6 +2010,7 @@ export const CONTRACT_SCHEMA_TEXT: string = String.raw`{
       "properties": {
         "seq": {
           "type": "integer",
+          "description": "Numbered per stack from 1, one more for each apply or revert that was claimed. A refusal claims none.",
           "minimum": 1,
           "maximum": 9007199254740991
         },
@@ -1969,6 +2030,7 @@ export const CONTRACT_SCHEMA_TEXT: string = String.raw`{
         },
         "startedAtMs": {
           "type": "integer",
+          "description": "When the apply or revert was claimed, in milliseconds since the Unix epoch.",
           "minimum": 0,
           "maximum": 9007199254740991
         },
@@ -1999,7 +2061,8 @@ export const CONTRACT_SCHEMA_TEXT: string = String.raw`{
           "description": "The provider was asked to stop before it finished."
         },
         "detail": {
-          "type": "string"
+          "type": "string",
+          "description": "For a failed sequence, the end of what the provider wrote, stdout then stderr; for an unknown one, why it is unknown. Absent when it applied."
         },
         "surface": {
           "type": "string",
@@ -2050,18 +2113,23 @@ export const CONTRACT_SCHEMA_TEXT: string = String.raw`{
     },
     "SessionsParams": {
       "type": "object",
-      "description": "Which sessions to list, newest first.",
+      "description": "Which sessions to list, the most recently active first.",
       "properties": {
         "limit": {
           "type": "integer",
+          "description": "At most this many sessions, the most recently active of all that are kept. 20 when absent.",
           "minimum": 1,
           "maximum": 1000
         },
         "project": {
           "type": "string",
-          "description": "Keep sessions whose project contains this text.",
+          "description": "Keep sessions whose working directory, title or projectSlug contains this text, ignoring case.",
           "minLength": 1,
           "maxLength": 1024
+        },
+        "harness": {
+          "$ref": "#/$defs/Harness",
+          "description": "Keep sessions of this harness only. A harness the server does not read lists none."
         }
       },
       "required": [],
@@ -2136,10 +2204,11 @@ export const CONTRACT_SCHEMA_TEXT: string = String.raw`{
     },
     "DoctorParams": {
       "type": "object",
-      "description": "How many of the most recent sessions to check.",
+      "description": "How many of the most recently active sessions to check.",
       "properties": {
         "recent": {
           "type": "integer",
+          "description": "Check this many of the most recently active sessions, as sessions lists them. 25 when absent.",
           "minimum": 1,
           "maximum": 1000
         }
@@ -2221,10 +2290,12 @@ export const CONTRACT_SCHEMA_TEXT: string = String.raw`{
       "description": "Who the server is and what it will do. Fixed for the life of the connection.",
       "properties": {
         "server": {
-          "type": "string"
+          "type": "string",
+          "description": "The name of the server program."
         },
         "version": {
-          "type": "string"
+          "type": "string",
+          "description": "Its version, or unknown when it cannot tell."
         },
         "contract": {
           "$ref": "#/$defs/WireContract"
@@ -2281,7 +2352,7 @@ export const CONTRACT_SCHEMA_TEXT: string = String.raw`{
     },
     "SessionsResult": {
       "type": "object",
-      "description": "The session list, newest first.",
+      "description": "The session list, the most recently active first.",
       "properties": {
         "sessions": {
           "type": "array",
@@ -2350,7 +2421,8 @@ export const CONTRACT_SCHEMA_TEXT: string = String.raw`{
           "type": "string"
         },
         "text": {
-          "type": "string"
+          "type": "string",
+          "description": "The output. Escapes are taken out unless raw. Streams recorded apart come back as one as stdout then stderr, not interleaved."
         },
         "stream": {
           "type": "string",
@@ -2365,10 +2437,12 @@ export const CONTRACT_SCHEMA_TEXT: string = String.raw`{
           "x-agentic-unknown": "merged"
         },
         "sourceComplete": {
-          "type": "boolean"
+          "type": "boolean",
+          "description": "As OutputView.sourceComplete."
         },
         "raw": {
-          "type": "boolean"
+          "type": "boolean",
+          "description": "Escapes were kept, as the request asked."
         },
         "units": {
           "type": "integer",
@@ -2393,6 +2467,7 @@ export const CONTRACT_SCHEMA_TEXT: string = String.raw`{
         },
         "sizeBytes": {
           "type": "integer",
+          "description": "Size of the transcript in bytes when it was found. A transcript still being written may have grown by the time it is read.",
           "minimum": 0,
           "maximum": 9007199254740991
         },
@@ -2411,15 +2486,17 @@ export const CONTRACT_SCHEMA_TEXT: string = String.raw`{
       "properties": {
         "conservationOk": {
           "type": "boolean",
-          "description": "The verdict. True when no line was lost or counted twice."
+          "description": "The verdict. True when the lines of the transcript come to the lines the fold counted: consumed, ignored as known, unknown, malformed, or held back as a partial last line."
         },
         "filesScanned": {
           "type": "integer",
+          "description": "Transcripts checked.",
           "minimum": 0,
           "maximum": 9007199254740991
         },
         "conservationFailures": {
           "type": "integer",
+          "description": "Transcripts whose conservationOk is false.",
           "minimum": 0,
           "maximum": 9007199254740991
         },
@@ -2735,4 +2812,4 @@ export const CONTRACT_SCHEMA_TEXT: string = String.raw`{
 `;
 
 /** What `ae schema --digest` prints: the sha256 of the schema file. */
-export const CONTRACT_DIGEST = 'sha256:c41958e296d124a5632b71bff3a46898a26cb5b66118b98d74118204f89063ef';
+export const CONTRACT_DIGEST = 'sha256:4231a654cb6a9df1908c8ac43b98dd41133c371358f9addd2f37309a711439f8';

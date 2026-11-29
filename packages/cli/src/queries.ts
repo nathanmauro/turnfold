@@ -60,6 +60,7 @@ export class QueryError extends Error {
 export interface SessionsParams {
   readonly limit?: number;
   readonly project?: string;
+  readonly harness?: string;
 }
 
 export interface SessionsBody {
@@ -186,13 +187,16 @@ export class HarnessSources {
 
   list(params: SessionsParams, roots?: readonly string[]): SessionListItem[] {
     const limit = params.limit ?? 20;
+    const sources = params.harness
+      ? this.sources.filter((source) => source.harness === params.harness)
+      : this.sources;
 
-    const rows = this.sources.flatMap((source) =>
+    const rows = sources.flatMap((source) =>
       source.listSessions({ limit, project: params.project, roots })
     );
 
-    // Each source picks its most recent by its own cheap measure; the rows are then ordered
-    // by when each session was last active, whichever harness it is.
+    // Each source picks its most recently active; the rows are then ordered by when each
+    // session was last active, whichever harness it is.
     return rows.sort(newestFirst).slice(0, limit);
   }
 
@@ -203,11 +207,7 @@ export class HarnessSources {
 
     const recent = params.recent ?? 25;
 
-    if (this.sources.length === 1) {
-      return this.sources[0].doctor({ recent, roots });
-    }
-
-    // The most recent transcripts of every harness together, as `sessions` lists them.
+    // The most recently active sessions, as `sessions` lists them, one harness or several.
     const listed = this.list({ limit: recent }, roots);
 
     const files = this.sources.flatMap((source) => {

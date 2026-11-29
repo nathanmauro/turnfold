@@ -525,9 +525,9 @@ test('a break does not pass the gate, whichever kind it is', () => {
     [
       'a description added where there was none',
       (defs) => {
-        defs.Hello.properties.server.description = 'Now it means something.';
+        defs.SessionTitle.properties.text.description = 'Now it means something.';
       },
-      /Hello\/properties\/server\/description is frozen: it was absent/,
+      /SessionTitle\/properties\/text\/description is frozen: it was absent/,
     ],
     [
       'an unpromised shape that is no longer the JSON type a reader checks it for',

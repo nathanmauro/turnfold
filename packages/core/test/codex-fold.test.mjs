@@ -393,3 +393,36 @@ test('a fork whose own head is lost never takes the copied head as its identity'
   assert.equal(mat.session.uri, 'agent://codex/unknown');
   assert.equal(mat.diagnostics.malformed, 1);
 });
+
+test('a command with a status the fold does not know is unresolved, not ok', () => {
+  const completed = (id, status, exitCode) => ({
+    timestamp: '2031-03-04T11:00:00.000Z',
+    type: 'event_msg',
+    payload: {
+      type: 'item_completed',
+      turn_id: 'turn-a2',
+      item: {
+        type: 'CommandExecution',
+        id,
+        command: ['/bin/zsh', '-lc', `echo ${id}`],
+        cwd: 'file:///work',
+        status,
+        aggregated_output: '',
+        exit_code: exitCode,
+        duration: { secs: 0, nanos: 0 },
+      },
+    },
+  });
+  const { mat } = fold([
+    ...mainThread(),
+    completed('exec-new-status', 'cancelled', null),
+    completed('exec-new-status-ok', 'cancelled', 0),
+    completed('exec-new-status-exit', 'cancelled', 3),
+    completed('exec-done', 'completed', 0),
+  ]);
+
+  assert.deepEqual(command(mat, 'exec-new-status').state, { phase: 'unresolved' });
+  assert.deepEqual(command(mat, 'exec-new-status-ok').state, { phase: 'unresolved' });
+  assert.equal(command(mat, 'exec-new-status-exit').state.outcome, 'failed');
+  assert.equal(command(mat, 'exec-done').state.outcome, 'ok');
+});

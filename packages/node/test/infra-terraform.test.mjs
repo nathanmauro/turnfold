@@ -107,6 +107,11 @@ test('parseTerraformPlan drops no-ops, maps replace, and hashes values it never 
     ]
   );
 
+  assert.deepEqual(
+    changes.filter((c) => c.output).map((c) => c.address),
+    ['output.url']
+  );
+
   // The summary names the attribute and never carries its value.
   const updated = changes.find((c) => c.address === 'x.updated');
 
@@ -185,6 +190,26 @@ test('real Terraform: plan, hash-bound apply, drift, fail-closed refusal and rev
 
     return existsSync(path) ? readFileSync(path, 'utf8') : null;
   };
+
+  await t.test(
+    'an output is a change of its own, and the summary counts only resources',
+    async () => {
+      appendFileSync(mainTf, '\noutput "where" {\n  value = "out/a.txt"\n}\n');
+
+      const withOutput = await plan();
+
+      assert.deepEqual(
+        withOutput.changes.map((c) => [c.address, c.action]),
+        [
+          ['local_file.a', 'create'],
+          ['output.where', 'create'],
+        ]
+      );
+      assert.deepEqual(withOutput.summary, { add: 1, change: 0, destroy: 0 });
+
+      writeFileSync(mainTf, HEADER);
+    }
+  );
 
   await t.test(
     'the plan hash is stable, and moves with the spec, variables and live state',

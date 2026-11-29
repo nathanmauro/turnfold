@@ -994,6 +994,12 @@ function nativePhaseOf(status: string | undefined, exitCode: number | null): Com
 
   const failed = status === 'failed' || (exitCode !== null && exitCode !== 0);
 
+  // A status the fold does not know says nothing about how the command went, so only a
+  // failing exit code settles it.
+  if (status !== undefined && status !== 'completed' && !failed) {
+    return { phase: 'unresolved' };
+  }
+
   return {
     phase: 'settled',
     outcome: failed ? 'failed' : 'ok',

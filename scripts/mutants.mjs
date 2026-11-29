@@ -33,6 +33,7 @@ const CODEX_FOLD = 'packages/core/test/codex-fold.test.mjs';
 const AUTHORITY = 'packages/node/test/infra-authority.test.mjs';
 const TERRAFORM = 'packages/node/test/infra-terraform.test.mjs';
 const LISTING = 'packages/node/test/listing.test.mjs';
+const SHELL = 'packages/core/test/security-and-shell.test.mjs';
 
 /** name, file, text, its replacement, the test file that must fail. */
 const MUTANTS = [
@@ -349,6 +350,27 @@ const MUTANTS = [
     'const MTIME_SLACK_MS = 5 * 60_000;',
     'const MTIME_SLACK_MS = 0;',
     LISTING,
+  ],
+  [
+    'codex: a status the fold does not know settles as ok',
+    'packages/core/src/fold/codex.ts',
+    "if (status !== undefined && status !== 'completed' && !failed) {",
+    'if (false) {',
+    CODEX_FOLD,
+  ],
+  [
+    'view: output is complete only as long as its cleaned preview',
+    'packages/core/src/view.ts',
+    'givenUnitsOf(text, hasSplit) >= factUnits',
+    'preview.length >= factUnits',
+    SHELL,
+  ],
+  [
+    'terraform: an output is counted in the plan summary',
+    'packages/node/src/authority/execute.ts',
+    'if (entry.output) {',
+    'if (false) {',
+    TERRAFORM,
   ],
 ];
 

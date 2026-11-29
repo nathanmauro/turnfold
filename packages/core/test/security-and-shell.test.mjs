@@ -601,6 +601,23 @@ test('projectOutput cuts safely on UTF-16 surrogate pairs and never fabricates s
   assert.equal(view.sourceComplete, true);
 });
 
+test('output whose escapes are taken out for display is still the whole of it', () => {
+  const written = '\x1b[32mok\x1b[0m\n';
+  const fact = {
+    streams: 'merged',
+    source: 'transcript',
+    sourceComplete: true,
+    mergedUnits: written.length,
+    hasAnsi: true,
+  };
+  const shown = projectOutput(fact, { merged: written }, { preset: 'detail' });
+  const part = projectOutput(fact, { merged: written.slice(0, 4) }, { preset: 'detail' });
+
+  assert.equal(shown.preview, 'ok\n');
+  assert.equal(shown.complete, true);
+  assert.equal(part.complete, false);
+});
+
 test('normalizeHookCommand honestly tags hook_clipped and sourceComplete: false', () => {
   const norm = normalizeHookCommand({
     sessionId: 'sess-bb',

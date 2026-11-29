@@ -350,6 +350,19 @@ function lastNonEmptyLine(text: string): string {
   return '';
 }
 
+/** How long the output text was as given, before it was cleaned for display. */
+function givenUnitsOf(text: OutputText, hasSplit: boolean): number {
+  if (typeof text.merged === 'string') {
+    return text.merged.length;
+  }
+
+  if (!hasSplit) {
+    return 0;
+  }
+
+  return (text.stdout?.length ?? 0) + (text.stderr?.length ?? 0);
+}
+
 /**
  * Pure edge projection of command output into either a compact `row` tail or bounded `detail`
  * view. Cuts on UTF-16 surrogate-pair boundaries and distinguishes preview vs source truncation.
@@ -436,10 +449,12 @@ export function projectOutput(
     }
   }
 
+  // The fact counts the output as the harness wrote it, before escapes were taken out, so the
+  // text it is held against is the text as given.
   const complete =
     fact.sourceComplete &&
     !truncatedByPreview &&
-    (factUnits === undefined || preview.length >= factUnits);
+    (factUnits === undefined || givenUnitsOf(text, hasSplit) >= factUnits);
 
   return {
     preview,

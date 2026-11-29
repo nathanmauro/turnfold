@@ -83,7 +83,15 @@ export type CommandSelector = string;
 /** Names one item of one turn of one session. */
 export type ItemRef = {
   readonly session: SessionUri;
+  /**
+   * Opaque, like itemId: the harness's own id for the turn where it has one, otherwise one the
+   * server makes. Stable while the transcript only grows. Compare it, never parse it.
+   */
   readonly turnId: string;
+  /**
+   * Opaque: the harness's own id for the item where it has one, otherwise one the server makes.
+   * Stable while the transcript only grows. Compare it, never parse it.
+   */
   readonly itemId: string;
 };
 
@@ -96,6 +104,10 @@ export type ItemRef = {
 export type BlobHandle = {
   readonly sessionUri: SessionUri;
   readonly itemId: string;
+  /**
+   * Which of the item's content. output reads merged, stdout and stderr; the other values are kept
+   * for content no server produces yet.
+   */
   readonly part: 'stdout' | 'stderr' | 'merged' | 'raw' | 'diff' | 'image';
 };
 
@@ -152,13 +164,33 @@ export type Lineage = LineageRoot | LineageSubagent | LineageFork | LineageConti
  * harness does not report it, which is not zero.
  */
 export type TokenUsage = {
+  /**
+   * Input tokens neither read from the prompt cache nor written to it. Codex counts cached input
+   * inside its own input count; the server takes it out, so a sum across harnesses means one thing.
+   */
   readonly inputTokens: number | null;
+  /** Tokens the model wrote, reasoningTokens among them. */
   readonly outputTokens: number | null;
+  /** Input tokens read from the prompt cache. */
   readonly cacheReadTokens: number | null;
+  /** Input tokens written to the prompt cache. */
   readonly cacheWriteTokens: number | null;
+  /**
+   * Of outputTokens, the ones spent reasoning: part of that count, never added to it. Absent when
+   * the harness does not report them apart.
+   */
   readonly reasoningTokens?: number;
+  /**
+   * What the harness says the session cost, in US dollars. The server never prices tokens itself,
+   * so this is absent wherever the harness reports no cost.
+   */
   readonly costUsd?: number;
+  /** The model that wrote the last message counted. */
   readonly model?: string;
+  /**
+   * The harness's id for the message, when the usage is one message's. A sum over a session or a
+   * turn carries none.
+   */
   readonly messageId?: string;
 };
 
@@ -184,15 +216,30 @@ export type SessionFact = {
    */
   readonly nativeId: string;
   readonly title: SessionTitle;
+  /** The working directory the session last reported, or null when it reported none. */
   readonly cwd: string | null;
+  /** The git branch the session last reported. Absent when it reported none. */
   readonly gitBranch?: string;
   /** Version of the harness that wrote the transcript. */
   readonly version?: string;
   readonly lineage: Lineage;
+  /**
+   * The earliest time stamped on a row of the session, in milliseconds since the Unix epoch, or
+   * null when no row carries one.
+   */
   readonly startedAtMs: number | null;
+  /**
+   * The latest time stamped on a row of the session, in milliseconds since the Unix epoch, or null
+   * when no row carries one. A write that stamps no time, such as a rename or a generated title, is
+   * not activity.
+   */
   readonly lastActivityAtMs: number | null;
   /** Absent when the harness reports no usage at all. */
   readonly usage?: TokenUsage;
+  /**
+   * Turns in the session, on every branch. A turn begins at a prompt, or where the harness opens
+   * one (Codex); what comes before the first is a turn of its own.
+   */
   readonly turnCount: number;
   /** Turns on the branch a reader sees. */
   readonly activeTurnCount: number;
@@ -205,12 +252,18 @@ export type SessionListItem = {
   /** The id the harness itself uses for the session. */
   readonly nativeId: string;
   readonly title: SessionTitle;
+  /** As SessionFact.cwd. */
   readonly cwd: string | null;
+  /** As SessionFact.gitBranch. */
   readonly gitBranch?: string;
   /**
    * The project the harness files the session under. null when the harness has no such grouping.
    */
   readonly projectSlug: string | null;
+  /**
+   * As SessionFact.lastActivityAtMs. The list is ordered by it, and a row where it is null comes
+   * after every row where it is not.
+   */
   readonly lastActivityAtMs: number | null;
   /** Size of the transcript file. null when the harness keeps none. */
   readonly sizeBytes: number | null;
@@ -229,21 +282,39 @@ export type PhaseAwaitingApproval = {
 /** The command has started and has no result yet. */
 export type PhaseRunning = {
   readonly phase: 'running';
+  /** The command was asked to run in the background. Codex never says, so for Codex it is false. */
   readonly background: boolean;
 };
 
 /** The command has a result. */
 export type PhaseSettled = {
   readonly phase: 'settled';
+  /**
+   * How the command ended. denied: it was refused before it ran. interrupted: the harness says it
+   * was stopped. A command the harness left with no end is the phase unresolved, not interrupted.
+   */
   readonly outcome: 'ok' | 'failed' | 'denied' | 'interrupted';
+  /**
+   * The exit code, or null when the harness does not give one. Claude gives one only for a command
+   * that failed, so null on an ok Claude command is usual.
+   */
   readonly exitCode: number | null;
   /**
    * Whether the exit code was reported by the harness, read out of the output text, or is not
    * known.
    */
   readonly exitEvidence: 'native' | 'parsed' | 'none';
+  /**
+   * The command was handed to the background and runs on: ok says it was handed off, not that it
+   * succeeded, and how it ends is not read.
+   */
   readonly background: boolean;
+  /** A short line for display, in each harness's own words. Not for parsing. */
   readonly note?: string;
+  /**
+   * The harness's id for the background task, in that harness's own id space: two harnesses' ids
+   * name different kinds of thing.
+   */
   readonly backgroundTaskId?: string;
 };
 
@@ -259,12 +330,24 @@ export type CommandPhase = PhaseAwaitingApproval | PhaseRunning | PhaseSettled |
 export type OutputFact = {
   /** Whether stdout and stderr were recorded apart. */
   readonly streams: 'split' | 'merged';
+  /**
+   * Where the output was read: from the transcript, or from a hook payload that may have been cut
+   * (hook_clipped).
+   */
   readonly source: 'transcript' | 'hook_clipped';
   /** False when the recorded output is itself only part of what the command wrote. */
   readonly sourceComplete: boolean;
+  /** Length of stdout in UTF-16 code units, as the harness recorded it, escapes included. */
   readonly stdoutUnits?: number;
+  /** Length of stderr in UTF-16 code units, as the harness recorded it, escapes included. */
   readonly stderrUnits?: number;
+  /**
+   * Length of the output as one stream, as the harness recorded it: UTF-16 code units, or for
+   * output the harness moved to a side file, the size it gives for that file. Not always
+   * stdoutUnits and stderrUnits added up.
+   */
   readonly mergedUnits?: number;
+  /** The output holds a terminal escape, a C1 control or a bidi control. */
   readonly hasAnsi?: boolean;
   /** The harness moved the full output to a side file. */
   readonly hasSpillover?: boolean;
@@ -292,7 +375,13 @@ export type RiskReason =
 
 /** A one-line account of a command for a person. Display only: it never feeds a safety decision. */
 export type WhatItIs = {
+  /** What the command is for, in a short line. */
   readonly text: string;
+  /**
+   * Where text came from. agent_claim: the agent's own description of the command, which Claude
+   * records and Codex does not. commentary: what the agent wrote just before it. grammar: read from
+   * the command itself. none: nothing to say.
+   */
   readonly source: 'agent_claim' | 'commentary' | 'grammar' | 'none';
 };
 
@@ -303,23 +392,42 @@ export type CommandView = {
    * command with the same id.
    */
   readonly id: string;
+  /** The turn the command ran in, as in its ItemRef. */
   readonly turnId: string;
   readonly sessionUri: SessionUri;
   readonly liveness: Liveness;
   /** When the command was issued. null when the harness does not say. */
   readonly atMs: number | null;
+  /**
+   * How long the command took, in milliseconds, or null when it is not known. The harness's own
+   * measure where it keeps one (Codex); otherwise the time between the call and its result being
+   * written, which counts any wait for approval.
+   */
   readonly durationMs: number | null;
   /** The command as it ran. This, never label, is what a copy action copies. */
   readonly command: string;
   /** A shortened form for display. */
   readonly label: string;
+  /**
+   * The program the command runs, by file name, past variable assignments and wrappers such as
+   * sudo, env, timeout and a shell's -c. For Codex, command is the script inside its shell wrapper.
+   */
   readonly program: string;
+  /**
+   * The word after program, for a program known to take one (git, npm, kubectl and the like). null
+   * otherwise.
+   */
   readonly subcommand: string | null;
   /** The directory the harness reported. */
   readonly cwd: string | null;
   /** The directory the command really ran in, after any leading cd. */
   readonly effectiveCwd: string | null;
+  /**
+   * How many commands the line runs: each one joined by a newline, ;, &&, ||, & or a pipe counts,
+   * and setup such as cd and export does not.
+   */
   readonly chainedSegments: number;
+  /** The line holds a $(...) or backtick substitution outside single quotes. */
   readonly hasSubstitution: boolean;
   readonly whatItIs: WhatItIs;
   readonly risk: CommandRisk;
@@ -339,7 +447,9 @@ export type CommandView = {
     | 'interrupted'
     | 'background'
     | 'unresolved';
+  /** The settled phase's exitCode, and null for a command that has not settled. */
   readonly exitCode: number | null;
+  /** The settled phase's note, or empty. */
   readonly note: string;
   readonly output: OutputFact;
 };
@@ -357,8 +467,20 @@ export type CommandRow = {
 
 /** A bounded preview of a command's output. */
 export type OutputView = {
+  /**
+   * The output for display: the start of it in a detail view, its last non-empty line in a row.
+   * Escapes are taken out unless raw was asked for.
+   */
   readonly preview: string;
+  /**
+   * stdout on its own, cut as preview is. Present only when the streams were recorded apart and the
+   * server read them apart.
+   */
   readonly stdoutPreview?: string;
+  /**
+   * stderr on its own, cut as preview is. Present only when the streams were recorded apart and the
+   * server read them apart.
+   */
   readonly stderrPreview?: string;
   /** Length of preview. */
   readonly shownUnits: number;
@@ -366,7 +488,15 @@ export type OutputView = {
   readonly totalUnits: number | null;
   /** The preview is all of the output. */
   readonly complete: boolean;
+  /**
+   * The preview shows less than the text it was cut from. In a row that is so for any output of
+   * more than one line.
+   */
   readonly truncatedByPreview: boolean;
+  /**
+   * The server has the whole output: false when the harness itself cut it, or moved it to a side
+   * file the server cannot read.
+   */
   readonly sourceComplete: boolean;
   readonly fullHandle?: BlobHandle;
 };
@@ -637,7 +767,9 @@ export type EffectNavigate = {
 /** Show text to the person, and optionally speak it. */
 export type EffectPresentText = {
   readonly kind: 'present_text';
+  /** One line naming what is shown. */
   readonly title: string;
+  /** What to show, over as many lines as it needs. */
   readonly text: string;
   /**
    * A form meant to be spoken or sent off the machine. What looks like a secret is redacted, by
@@ -685,6 +817,7 @@ export type ActionAvailability = Available | Unavailable;
 /** One thing a person can do about a subject. */
 export type ActionDescriptor = {
   readonly id: ActionId;
+  /** A one-line label in English, for display. Not for parsing. */
   readonly label: string;
   readonly subject: ActionSubject;
   readonly availability: ActionAvailability;
@@ -692,26 +825,42 @@ export type ActionDescriptor = {
   readonly safety: Safety;
 };
 
-/** One resource a plan would change. */
+/** One resource or output a plan would change. */
 export type InfraPlanChange = {
+  /**
+   * The provider's address for what changes, cleaned for display as rule 19 says. A Terraform
+   * output is output.<name>.
+   */
   readonly address: string;
+  /**
+   * replace is a delete and a create. A Terraform forget, which stops managing a resource without
+   * destroying it, is shown and counted as a delete.
+   */
   readonly action: 'create' | 'update' | 'delete' | 'replace' | 'adopt';
+  /**
+   * For an update, the names of the attributes that change, never their values. Free text for
+   * display.
+   */
   readonly summary?: string;
 };
 
 /**
- * How many resources a plan adds, changes and destroys. A replace counts as one add and one
- * destroy; an adopt counts as none of the three.
+ * How many resources a plan adds, changes and destroys, as Terraform counts them: outputs are not
+ * counted, a replace counts as one add and one destroy, and an adopt as none of the three.
  */
 export type InfraPlanSummary = {
+  /** Resources the plan creates. */
   readonly add: number;
+  /** Resources the plan updates in place. */
   readonly change: number;
+  /** Resources the plan deletes. */
   readonly destroy: number;
 };
 
 /** What applying a stack's spec would change. Produced by the authority, never by a client. */
 export type InfraPlan = {
   readonly kind: 'infra_plan';
+  /** A fresh id each time a plan is made. planHash, not id, names what was planned. */
   readonly id: string;
   /** The transcript item that produced the plan, when one did. */
   readonly producedBy?: ItemRef;
@@ -731,6 +880,7 @@ export type InfraPlan = {
   /** The stack's ledger sequence when the plan was made. An apply of this plan carries it. */
   readonly stateVersion: number;
   readonly summary: InfraPlanSummary;
+  /** Resources and outputs together, sorted by address. What changes nothing is left out. */
   readonly changes: readonly InfraPlanChange[];
   /**
    * There is an earlier revision to go back to, and the plan deletes and replaces nothing. It says
@@ -770,6 +920,7 @@ export type SendReceipt = {
 export type InfraReceipt = {
   readonly kind: 'infra';
   readonly stack: StackId;
+  /** The ledger sequence the op claimed, as in InfraRevision.seq. */
   readonly seq: number;
   readonly op: 'infra_apply' | 'infra_revert';
   readonly planHash: PlanHash;
@@ -809,6 +960,10 @@ export type ExecuteDone = {
 export type ExecuteRefused = {
   readonly outcome: 'refused';
   readonly reason: RefusalCode;
+  /**
+   * Why, for a person. With plan_failed it is what the provider wrote. Free text: a client branches
+   * on reason, never on this.
+   */
   readonly detail?: string;
   /**
    * Present exactly when the refusal is a question: send the ref again with this token to go ahead.
@@ -842,6 +997,10 @@ export type ExecuteFailed = {
   readonly outcome: 'failed';
   readonly reason: 'apply_failed';
   readonly receipt: Receipt;
+  /**
+   * The end of what the provider wrote, at most 4000 UTF-16 code units, or the error that stopped
+   * it. May be empty.
+   */
   readonly detail: string;
 };
 
@@ -857,6 +1016,7 @@ export type InfraStackRecord = {
   readonly provider: string;
   /** Where the spec is on the server's disk. Display only. */
   readonly specRoot: string;
+  /** When the stack was first registered, in milliseconds since the Unix epoch. */
   readonly createdAtMs: number;
 };
 
@@ -874,6 +1034,10 @@ export type HeadStatus = 'none' | 'applied' | 'failed' | 'unknown' | 'in_progres
  * contract.
  */
 export type InfraRevision = {
+  /**
+   * Numbered per stack from 1, one more for each apply or revert that was claimed. A refusal claims
+   * none.
+   */
   readonly seq: number;
   readonly op: 'infra_apply' | 'infra_revert';
   readonly planHash: PlanHash;
@@ -882,6 +1046,7 @@ export type InfraRevision = {
    * in_doubt.
    */
   readonly status: 'applied' | 'failed' | 'unknown' | 'in_progress' | 'in_doubt';
+  /** When the apply or revert was claimed, in milliseconds since the Unix epoch. */
   readonly startedAtMs: number;
   /** Absent until the sequence has an outcome. */
   readonly finishedAtMs?: number;
@@ -895,6 +1060,10 @@ export type InfraRevision = {
   readonly changes?: readonly InfraPlanChange[];
   /** The provider was asked to stop before it finished. */
   readonly interrupted?: boolean;
+  /**
+   * For a failed sequence, the end of what the provider wrote, stdout then stderr; for an unknown
+   * one, why it is unknown. Absent when it applied.
+   */
   readonly detail?: string;
   /**
    * Which surface asked, by the name the surface gives itself. For display: nothing branches on it.
@@ -925,11 +1094,16 @@ export type HelloParams = {
   readonly schema?: string;
 };
 
-/** Which sessions to list, newest first. */
+/** Which sessions to list, the most recently active first. */
 export type SessionsParams = {
+  /** At most this many sessions, the most recently active of all that are kept. 20 when absent. */
   readonly limit?: number;
-  /** Keep sessions whose project contains this text. */
+  /**
+   * Keep sessions whose working directory, title or projectSlug contains this text, ignoring case.
+   */
   readonly project?: string;
+  /** Keep sessions of this harness only. A harness the server does not read lists none. */
+  readonly harness?: Harness;
 };
 
 /** Which commands of a session to list. */
@@ -964,8 +1138,11 @@ export type OutputParams = {
   readonly raw?: boolean;
 };
 
-/** How many of the most recent sessions to check. */
+/** How many of the most recently active sessions to check. */
 export type DoctorParams = {
+  /**
+   * Check this many of the most recently active sessions, as sessions lists them. 25 when absent.
+   */
   readonly recent?: number;
 };
 
@@ -1004,7 +1181,9 @@ export type WireContract = {
 
 /** Who the server is and what it will do. Fixed for the life of the connection. */
 export type Hello = {
+  /** The name of the server program. */
   readonly server: string;
+  /** Its version, or unknown when it cannot tell. */
   readonly version: string;
   readonly contract: WireContract;
   /** The server's process id. null when it is not a process the client could look up or signal. */
@@ -1041,7 +1220,7 @@ export type Hello = {
   readonly limits: WireLimits;
 };
 
-/** The session list, newest first. */
+/** The session list, the most recently active first. */
 export type SessionsResult = {
   readonly sessions: readonly SessionListItem[];
 };
@@ -1071,12 +1250,18 @@ export type OutputResult = {
   /** The command's index, as in a CommandRow. */
   readonly index: number;
   readonly itemId: string;
+  /**
+   * The output. Escapes are taken out unless raw. Streams recorded apart come back as one as stdout
+   * then stderr, not interleaved.
+   */
   readonly text: string;
   /** The stream that was read. */
   readonly stream: 'merged' | 'stdout' | 'stderr';
   /** Whether stdout and stderr were recorded apart. */
   readonly streams: 'split' | 'merged';
+  /** As OutputView.sourceComplete. */
   readonly sourceComplete: boolean;
+  /** Escapes were kept, as the request asked. */
   readonly raw: boolean;
   /** Length of text in UTF-16 code units. */
   readonly units: number;
@@ -1088,6 +1273,10 @@ export type DoctorFile = {
   readonly path: string;
   /** The id the harness itself uses for the session. */
   readonly nativeId: string;
+  /**
+   * Size of the transcript in bytes when it was found. A transcript still being written may have
+   * grown by the time it is read.
+   */
   readonly sizeBytes: number;
   readonly conservationOk: boolean;
   readonly diagnostics: Diagnostics;
@@ -1095,9 +1284,14 @@ export type DoctorFile = {
 
 /** Whether every line of every checked transcript was accounted for. */
 export type DoctorResult = {
-  /** The verdict. True when no line was lost or counted twice. */
+  /**
+   * The verdict. True when the lines of the transcript come to the lines the fold counted:
+   * consumed, ignored as known, unknown, malformed, or held back as a partial last line.
+   */
   readonly conservationOk: boolean;
+  /** Transcripts checked. */
   readonly filesScanned: number;
+  /** Transcripts whose conservationOk is false. */
   readonly conservationFailures: number;
   readonly aggregate: Diagnostics;
   readonly files: readonly DoctorFile[];
