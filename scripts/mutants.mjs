@@ -3,6 +3,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createRunScratch } from './run-scratch.mjs';
 
 /**
  * Mutation checks: breaks each fix on purpose and checks that its test fails.
@@ -310,10 +311,16 @@ const MUTANTS = [
 /**
  * Runs `argv` in its own process group. Past `deadlineMs` the whole group is killed, so a
  * hung test cannot leave its children running. Resolves the exit code, or null on a kill.
+ * `env` is added to this process's environment.
  */
-function runGroup(argv, deadlineMs) {
+function runGroup(argv, deadlineMs, env = {}) {
   return new Promise((resolve) => {
-    const child = spawn(argv[0], argv.slice(1), { cwd: ROOT, detached: true, stdio: 'ignore' });
+    const child = spawn(argv[0], argv.slice(1), {
+      cwd: ROOT,
+      detached: true,
+      stdio: 'ignore',
+      env: { ...process.env, ...env },
+    });
 
     let killed = false;
 
@@ -394,10 +401,19 @@ async function main() {
         continue;
       }
 
-      const tested = await runGroup(
-        [process.execPath, '--test', `--test-timeout=${TEST_TIMEOUT_MS}`, testFile],
-        TEST_DEADLINE_MS
-      );
+      // The group is dead when runGroup resolves, so nothing still writes in the scratch.
+      const scratch = createRunScratch();
+      let tested;
+
+      try {
+        tested = await runGroup(
+          [process.execPath, '--test', `--test-timeout=${TEST_TIMEOUT_MS}`, testFile],
+          TEST_DEADLINE_MS,
+          scratch.env
+        );
+      } finally {
+        scratch.remove();
+      }
 
       if (tested === 0) {
         console.log(`SURVIVED  ${name}`);

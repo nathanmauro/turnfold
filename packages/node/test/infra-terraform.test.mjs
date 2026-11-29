@@ -23,7 +23,9 @@ import { createAuthority, parseTerraformPlan, terraformProvider } from '../dist/
  * later runs use the plugin cache).
  */
 
-const PLUGIN_CACHE = join(tmpdir(), 'agentic-sdk-test-tf-plugin-cache');
+// pnpm test and pnpm mutants give each run its own TMPDIR, and name the lasting cache here.
+const PLUGIN_CACHE =
+  process.env.AGENTIC_TF_PLUGIN_CACHE ?? join(tmpdir(), 'agentic-sdk-test-tf-plugin-cache');
 
 const HEADER = `terraform {
   required_providers {

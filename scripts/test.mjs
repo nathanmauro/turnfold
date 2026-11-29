@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { rmSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { COVERAGE_DIR } from './contract-coverage.mjs';
+import { createRunScratch } from './run-scratch.mjs';
 
 /**
  * `pnpm test`: the whole suite, then the contract coverage gate over what the suite saw.
@@ -22,10 +23,19 @@ rmSync(COVERAGE_DIR, { recursive: true, force: true });
 const run = (args, env = process.env) =>
   spawnSync(process.execPath, args, { cwd: ROOT, stdio: 'inherit', env }).status ?? 1;
 
-const tests = run(['--test', '--test-timeout=120000', ...(whole ? SUITE : chosen)], {
-  ...process.env,
-  AGENTIC_CONTRACT_COVERAGE: COVERAGE_DIR,
-});
+const scratch = createRunScratch();
+
+let tests;
+
+try {
+  tests = run(['--test', '--test-timeout=120000', ...(whole ? SUITE : chosen)], {
+    ...process.env,
+    ...scratch.env,
+    AGENTIC_CONTRACT_COVERAGE: COVERAGE_DIR,
+  });
+} finally {
+  scratch.remove();
+}
 
 if (tests !== 0 || !whole) {
   process.exit(tests);

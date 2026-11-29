@@ -1501,7 +1501,7 @@ specDigest, changes[{address, fingerprint}]}`. Both halves are needed. The spec 
   changes make an inverse delta unknowable. The spec of every revision is snapshotted
   (content-addressed) into the intent before the apply runs. A revert hands revision N's
   files to the provider, which plans them apart from the working tree (`plan(specRoot,
-  cancel, spec)`; Terraform plans a scratch copy of the root whose non-spec entries are
+cancel, spec)`; Terraform plans a scratch copy of the root whose non-spec entries are
   symlinks back into it, and the saved plan still applies from the root). The working tree is
   written once, by a revert that has claimed its sequence, just before its apply. It refuses
   `spec_dirty` unless some revision holds the working spec, checked before the plan and again
@@ -1821,6 +1821,8 @@ migrations.
 │   ├── gen-contract.mjs      # embeds the schema file into the build; --check fails if stale
 │   ├── transcripts.mjs       # record | check: the scenarios, the recorder and the replayer
 │   ├── contract-coverage.mjs # the coverage gate over what the suite's processes saw
+│   ├── mutants.mjs           # pnpm mutants: each named fix broken in turn, a test must fail
+│   ├── run-scratch.mjs       # one TMPDIR per test run, removed after it: killed writers leak
 │   └── test.mjs              # pnpm test: the suite, then the coverage gate
 └── packages/
     ├── core/                 # @agentic-sdk/core (+ /fold, /contract) — pure language-only ES2023
