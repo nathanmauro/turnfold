@@ -191,8 +191,10 @@ test('apply is fail-closed: live state moving after the confirmation refuses pla
   assert.equal(refused.receipt, undefined);
   assert.equal(refused.confirmToken, undefined);
 
-  // The refusal carries the plan as it is now, so the caller can review the surprise.
+  // The refusal carries the plan as it is now, so the caller can review the surprise, and
+  // names it beside the plan: a surface with no room for the plan still says which it was.
   assert.notEqual(refused.data.planHash, plan.planHash);
+  assert.equal(refused.planHash, refused.data.planHash);
   assert.deepEqual(refused.data.summary, { add: 2, change: 0, destroy: 0 });
 
   // Nothing was claimed and nothing was applied.
@@ -244,6 +246,10 @@ test('a spec edit after planning refuses plan_drifted; a spec edit during planni
 
   assert.equal(racing.outcome, 'refused');
   assert.equal(racing.reason, 'plan_drifted');
+
+  // No plan stands behind this refusal, so it names none.
+  assert.equal('planHash' in racing, false);
+  assert.equal('data' in racing, false);
 });
 
 test('a confirm token is single-use, expires, and is bound to op, plan and state version', async (t) => {

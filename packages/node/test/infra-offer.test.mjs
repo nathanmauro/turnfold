@@ -201,6 +201,46 @@ test('a revert sent again as it was, with the token, goes ahead: the token names
   assert.deepEqual(readLive(world.liveDir), { 'a.txt': '1' });
 });
 
+test('a revert further back than the one a status offers is offered again as itself', async (t) => {
+  const world = await makeWorld(t);
+
+  // Three revisions, so the revert a status offers (to 2) is not the one asked for (to 1).
+  for (const files of [{ 'a.txt': '1' }, { 'a.txt': '2' }, { 'a.txt': '3' }]) {
+    writeSpec(world.specRoot, files);
+    await world.execute({ ...(await planAndAsk(world)).ref, confirmToken: world.token });
+  }
+
+  assert.deepEqual(issued(world.status(), 'infraRevert').op, {
+    op: 'infra_revert',
+    targetRevision: 2,
+  });
+
+  const far = { op: 'infra_revert', targetRevision: 1 };
+  const written = { target: { kind: 'stack', stack: 'demo' }, op: far, stateVersion: 3 };
+  const asked = await world.execute(written);
+
+  // The refusal is about the revert that was asked for, and that is the one it offers.
+  assert.equal(asked.reason, 'needs_confirmation');
+  assert.deepEqual(issued(asked, 'infraRevert').op, far);
+
+  // So is a plan of that revision's spec, which shows the same plan.
+  const preview = await world.execute({
+    target: written.target,
+    op: { op: 'infra_plan', targetRevision: 1 },
+  });
+
+  assert.equal(preview.data.planHash, asked.planHash);
+  assert.deepEqual(issued(preview, 'infraRevert'), issued(asked, 'infraRevert'));
+
+  const reverted = await world.execute({
+    ...issued(asked, 'infraRevert'),
+    confirmToken: asked.confirmToken,
+  });
+
+  assert.equal(reverted.receipt.seq, 4);
+  assert.deepEqual(readLive(world.liveDir), { 'a.txt': '1' });
+});
+
 /** Plans, asks to apply, and leaves the token on the world. Returns the apply ref. */
 async function planAndAsk(world) {
   const planned = await world.execute(issued(world.status(), 'infraPlan'));
