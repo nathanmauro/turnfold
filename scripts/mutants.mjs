@@ -32,6 +32,7 @@ const FOLD = 'packages/core/test/claude-fold.test.mjs';
 const CODEX_FOLD = 'packages/core/test/codex-fold.test.mjs';
 const AUTHORITY = 'packages/node/test/infra-authority.test.mjs';
 const TERRAFORM = 'packages/node/test/infra-terraform.test.mjs';
+const LISTING = 'packages/node/test/listing.test.mjs';
 
 /** name, file, text, its replacement, the test file that must fail. */
 const MUTANTS = [
@@ -334,6 +335,20 @@ const MUTANTS = [
     'const written = contentParts(content).filter((part) => !isInjectedPart(part));',
     'const written = contentParts(content);',
     CODEX_FOLD,
+  ],
+  [
+    'listing: the first files by mtime are the most recently active',
+    'packages/node/src/listing.ts',
+    'insertRanked(kept, { row, at: row.lastActivityAtMs ?? candidate.mtimeMs }, limit);',
+    'insertRanked(kept, { row, at: candidate.mtimeMs }, limit);',
+    LISTING,
+  ],
+  [
+    'listing: no slack between a file mtime and its activity',
+    'packages/node/src/listing.ts',
+    'const MTIME_SLACK_MS = 5 * 60_000;',
+    'const MTIME_SLACK_MS = 0;',
+    LISTING,
   ],
 ];
 
