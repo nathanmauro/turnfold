@@ -184,10 +184,19 @@ function checkParams(method: string, raw: unknown): Params {
   return params as Params;
 }
 
+/** Said in place of the question when the plan it asked about could not be sent. */
+const UNSHOWN_PLAN =
+  'The plan is over the response limit of this connection and was left out, so there is ' +
+  'nothing to confirm here: run the op where the whole plan can be read.';
+
 /**
  * An execute result must always arrive. When it is too large its `data` stays behind, and
  * if that is not enough its `actions` do too: a plan and what a stack offers can be read
- * again, a confirm token and a receipt cannot.
+ * again, a receipt cannot.
+ *
+ * A confirm token stays behind with the plan it asks about. A token says "you have seen
+ * this, go ahead", and the plans too large to send are the ones most worth reading: a
+ * question nobody could read is not asked.
  */
 function slimExecuteResult(result: unknown): readonly unknown[] {
   if (!isPlainObject(result)) {
@@ -195,12 +204,76 @@ function slimExecuteResult(result: unknown): readonly unknown[] {
   }
 
   const { data, ...withoutData } = result;
-  const { actions: _actions, ...bare } = withoutData;
-  const mark = data === undefined ? {} : { dataOmitted: true };
+
+  if (data === undefined) {
+    const { actions: _actions, ...bare } = withoutData;
+
+    return [bare];
+  }
+
+  const { confirmToken, ...unasked } = withoutData;
+  const detail = [unasked['detail'], UNSHOWN_PLAN].filter((part) => typeof part === 'string');
+  const told = confirmToken === undefined ? {} : { detail: detail.join(' ') };
+  const slim: Record<string, unknown> = { ...unasked, ...told, dataOmitted: true };
+  const { actions: _actions, ...bare } = slim;
+
+  return [slim, bare];
+}
+
+/** The param that makes a method's result smaller, for the advice in `result_too_large`. */
+const NARROWED_BY: Readonly<Record<string, string>> = {
+  sessions: 'limit',
+  commands: 'limit',
+  doctor: 'recent',
+};
+
+/** How many issued refs a greased server remembers, to tell one that lost its seal. */
+const MAX_ISSUED_REFS = 4096;
+
+/** How many of the latest revisions a status keeps, tried in turn until it fits. */
+const STATUS_KEEPS = [256, 64, 16, 4, 1];
+
+/**
+ * A stack's status must always arrive too: it is where every recovery path starts, and a
+ * ledger only grows. When it is too large the changes of every sequence but the latest stay
+ * behind, then the older sequences, and last the changes of the latest. What it offers was
+ * resolved from the whole ledger and is kept as it is.
+ */
+function slimStatusResult(result: unknown): readonly unknown[] {
+  if (!isPlainObject(result) || !isPlainObject(result['status'])) {
+    return [];
+  }
+
+  const status = result['status'];
+  const revisions: readonly unknown[] = Array.isArray(status['revisions'])
+    ? status['revisions']
+    : [];
+
+  const bare = (revision: unknown): unknown => {
+    if (!isPlainObject(revision)) {
+      return revision;
+    }
+
+    const { changes: _changes, ...rest } = revision;
+
+    return rest;
+  };
+
+  const cut = (keep: number, bareLatest: boolean): unknown => {
+    const kept = revisions.slice(-keep);
+    const last = kept.length - 1;
+
+    const slimmed = kept.map((revision, index) =>
+      index === last && !bareLatest ? revision : bare(revision)
+    );
+
+    return { ...result, status: { ...status, revisions: slimmed } };
+  };
 
   return [
-    { ...withoutData, ...mark },
-    { ...bare, ...mark },
+    cut(revisions.length, false),
+    ...STATUS_KEEPS.filter((keep) => keep < revisions.length).map((keep) => cut(keep, false)),
+    cut(1, true),
   ];
 }
 
@@ -336,9 +409,25 @@ export function serve(opts: ServeOptions): ServeHandle {
   const outputHighWater = opts.outputHighWaterBytes ?? DEFAULT_OUTPUT_HIGH_WATER_BYTES;
   const allow = new Set<string>(opts.allow ?? []);
   const authority = opts.authority ?? createAuthority({ surface: 'serve-stdio' });
+  // What a greased server issued, each ref as the seal it would carry with no grease in it.
+  // Oldest first, and bounded: a server can run for a long time.
+  const issued = new Set<string>();
+
+  /** What `ref` says, apart from its seal, its grease and a token: one digest. */
+  const saysOf = (ref: object): string => sealRef(stripGrease(ref) as object).seal;
+
   // A greased ref is sealed again over its grease: taking the grease off is changing the ref.
-  const grease =
-    opts.grease === undefined ? undefined : contractGrease(opts.grease, { reseal: sealRef });
+  const reseal = <T extends object>(ref: T): T & { readonly seal: string } => {
+    issued.add(saysOf(ref));
+
+    if (issued.size > MAX_ISSUED_REFS) {
+      issued.delete(issued.values().next().value as string);
+    }
+
+    return sealRef(ref);
+  };
+
+  const grease = opts.grease === undefined ? undefined : contractGrease(opts.grease, { reseal });
 
   // What this server can be asked to run, for the actions it offers: every read-only op, and
   // the mutating ones its parent allowed. An action for anything else is shown as unavailable.
@@ -360,7 +449,9 @@ export function serve(opts: ServeOptions): ServeHandle {
   const interrupt = new AbortController();
 
   const framer = new LineFramer(limits.maxLineBytes);
-  const decoder = new TextDecoder('utf-8', { fatal: true });
+  // A byte order mark is not white space to JSON: left in, it fails the parse like any
+  // other stray character, which is what the contract says of it.
+  const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
   const queue: QueueItem[] = [];
   const running = new Set<string>();
 
@@ -405,7 +496,10 @@ export function serve(opts: ServeOptions): ServeHandle {
       return `${encodeWireJson(grease('Response', response))}\n`;
     };
 
-    const fits = (line: string): boolean => Buffer.byteLength(line) <= limits.maxResponseBytes;
+    // The limit is of the line, as it is for a request: the line feed that ends it is not
+    // counted on either side.
+    const fits = (line: string): boolean =>
+      Buffer.byteLength(line) - 1 <= limits.maxResponseBytes;
 
     let line = encode(result);
 
@@ -422,7 +516,8 @@ export function serve(opts: ServeOptions): ServeHandle {
         id,
         'result_too_large',
         'failed',
-        `the result is over ${limits.maxResponseBytes} bytes; narrow it with "limit"`
+        `the result is over ${limits.maxResponseBytes} bytes` +
+          (Object.hasOwn(NARROWED_BY, name) ? `; narrow it with "${NARROWED_BY[name]}"` : '')
       );
 
       return;
@@ -515,6 +610,8 @@ export function serve(opts: ServeOptions): ServeHandle {
 
           return stackStatusResult(status, offers);
         },
+
+        slim: slimStatusResult,
       },
     ],
     [
@@ -544,20 +641,35 @@ export function serve(opts: ServeOptions): ServeHandle {
    * A ref round-trips verbatim. One that carries a seal is held to it first, as it arrived:
    * a ref that was issued and came back changed is `bad_params`, whatever the change was.
    * A greased server then takes its own grease off the ref before the strict check; nothing
-   * else about a request is relaxed.
+   * else about a request is relaxed. It also turns away a ref it issued that came back with
+   * neither seal nor grease: one a client rebuilt from the fields it knew.
    */
   const returnedRef = (params: unknown): unknown => {
     if (!isPlainObject(params) || !('ref' in params)) {
       return params;
     }
 
-    const problem = sealProblem(params['ref']);
+    const ref = params['ref'];
+    const problem = sealProblem(ref);
 
     if (problem !== null) {
       throw new WireProblem('bad_params', `/params/ref ${problem}`);
     }
 
-    return grease ? { ...params, ref: stripGrease(params['ref']) } : params;
+    if (!grease) {
+      return params;
+    }
+
+    // The client the seal cannot catch is the one that dropped the seal with everything else
+    // it did not know. What is left says exactly what an issued ref said, so that is the tell.
+    if (isPlainObject(ref) && !Object.hasOwn(ref, 'seal') && issued.has(saysOf(ref))) {
+      throw new WireProblem(
+        'bad_params',
+        '/params/ref was issued with a seal and came back without it: send it back as it came'
+      );
+    }
+
+    return { ...params, ref: stripGrease(ref) };
   };
 
   /** Parses one line into a request, or says why it cannot be one. */
@@ -645,12 +757,13 @@ export function serve(opts: ServeOptions): ServeHandle {
     const method = methods.get(name);
 
     if (!method) {
-      fail(
-        id,
-        'unknown_method',
-        'rejected',
-        `unknown method: ${String(envelope.method).slice(0, 64)}`
-      );
+      // A method that is not a string names nothing this server has, like any other.
+      const said =
+        typeof envelope.method === 'string'
+          ? `unknown method: ${envelope.method.slice(0, 64)}`
+          : 'method must be a string';
+
+      fail(id, 'unknown_method', 'rejected', said);
 
       return;
     }

@@ -33,17 +33,25 @@ from "newest first", so no description is ever reworded, not even to fix a typo.
 explains is in this file, which may change.
 
 Two marks take a definition out of the promise. `x-agentic-stability: experimental` is a shape
-no server produces yet: it may change until the mark is dropped. `unstable` (`Diagnostics`) is a
-shape servers do produce and whose contents are never promised. A reader checks a value of
+that may still change until the mark is dropped (`ae` produces none of them, and its tests hold
+it to that). `unstable` (`Diagnostics`) is a shape servers do produce and whose contents are
+never promised. A reader checks a value of
 either for its JSON type and, in a union, its discriminator, may show it, and acts on nothing
 inside it; those two things stay as they are even while the rest changes. A row of
-`x-agentic.ops` that carries the experimental mark is as unpromised as its op.
+`x-agentic.ops` that carries the experimental mark is as unpromised as its op. You never write
+a value of such a shape. If a server issues a ref with one inside, it goes back with the ref
+like everything else in it.
 
 One revision is one file, byte for byte. Any difference, the order of two keys or a line ending
 included, is a new revision with a new digest (`.gitattributes` keeps git from converting this
 directory). So: an equal digest means the server speaks exactly your file; otherwise compare
-`hello.contract.revision`. A higher one only adds to what you know, and a lower one lacks what
-your file added.
+`hello.contract.revision`. A higher one only adds to what you know (shapes your file marks
+experimental apart), and a lower one lacks what your file added. An equal revision with another
+digest is a build from a file that was never frozen: read it as you would a newer one, and
+do not pin it.
+
+Rules and profile lines are only ever added at the end, so a rule keeps its number. Where the
+file leaves something unsaid, a later rule may say it; it never contradicts what is there.
 
 ## Writing a client
 
@@ -65,53 +73,85 @@ your file added.
 3. **Branch on what is closed.** `error.phase` (did the request start? It does not say whether
    another try would work) and `result.outcome` (done, refused or failed). Everything else
    explains them and may grow. A refusal that carries `confirmToken` is a question: send the
-   same ref again with the token, and that is the whole of the next request, for a revert as
-   for an apply. The token being there is the signal, not the reason. From revision 2 the
-   refusal names the plan it is about in `planHash`, and the token is bound to that plan. If
-   the plan itself was left out to fit a line (`dataOmitted`), read it with an `infra_plan`
-   (naming `targetRevision` when the refusal was of a revert) and confirm only when the two
-   hashes are equal.
-4. **Send a ref back as it came.** `infra.status` and every done or refused result carry
-   `actions`: what the server offers next. Pick one whose `availability.ok` is true and send
+   ref again with the token (the ref that was refused, or the one the refusal offers in its
+   place), and that is the whole of the next request, for a revert as for an apply. The token
+   being there is the signal, not the reason. The refusal names the plan it is about in
+   `planHash`, and the token is bound to that plan. A token is good once, for a limited time
+   (ten minutes in `ae`), and only until the same stack is asked about again. One the
+   authority does not accept is treated as absent, so the answer is the question again: a
+   person is shown the plan again, and a client with nobody watching stops the second time.
+   A refusal whose plan was left out to fit a line (`dataOmitted`) carries no token: nobody
+   confirms a plan that could not be shown. Run the op where it can be (`ae infra apply` on
+   the server's machine prints the whole plan). `plan_drifted` is never a question either.
+4. **Send a ref back as it came.** `infra.status` and a done or refused result may carry
+   `actions`: what the server offers next (`ae` always sends them, unless a result was too
+   large for the line). Pick one whose `availability.ok` is true and send
    its `effect.ref` back, with `confirmToken` added when you are confirming and nothing else
-   touched. "As it came" is the JSON value: key order and how a number is spelled do not
-   count, every property does, the ones your file does not name included. In a language that
+   touched. "As it came" is the JSON value a parser yields: key order, white space and how a number or
+   a string is spelled do not count, every property does, the ones your file does not name
+   included. In a language that
    decodes into structs, hold a ref as raw JSON (`json.RawMessage`, `serde_json::Value`,
    `JsonNode`), never as a struct, and never run the tolerant reader over the one you send
    (`x-agentic-verbatim`; `vectors/read.json` has the case). To show what a ref is about, read
-   a copy. The server holds you to it: a ref it issued carries a `seal`, and one that comes
-   back with anything but the token changed is `bad_params` before any gate hears of it. The
-   seal is not a secret and grants nothing. It catches a ref that lost something on the way,
-   which would otherwise be a valid request for something broader.
-5. **Or write the ref yourself, from nothing.** A client that starts from `infra.status`
-   writes no ref at all. For a stack you name yourself you may write one: `target` and `op`,
-   plus `stateVersion` for a mutating op on a stack, and no `seal`. Never build one from the
-   parts of a ref you were issued: after `stale_state`, read `infra.status` and take the ref
-   it offers. A result without `actions` (a failed one never has them) offers nothing and
-   rules nothing out: read `infra.status`.
-6. **Name things the way the server did.** A session is its `uri`, an id or an id prefix, and
-   a subagent's session is its `uri` and nothing else. A command is an index, `=` followed by
-   its id, an id, or an id prefix. Send an id you were handed as `=<id>`: it is exact, and text
-   that is all digits is always an index. An index counts within the session that ran the command
-   (`command.sessionUri`), every branch included and its subagents left out, so it does not
-   move when a list is filtered or grows; send it with that session, not with the one you
-   listed. A `BlobHandle` is read with `output`: `session` is its `sessionUri`, `command` is
-   `=` and its `itemId`, `stream` is its `part`. Compare a uri or send it back; never build one.
+   a copy. The server holds you to it: every ref it issues carries a `seal`, and one that
+   comes back with anything but the token changed is `bad_params` before any gate hears of
+   it. The seal is not a secret and grants nothing. It catches a ref that lost something on
+   the way. A sealed ref is good on the connection that issued it; if a server does not know
+   a seal (you kept the ref across a restart or an upgrade), that is `bad_params` too, and
+   the remedy is to read again and take the ref offered then. One more thing protects a
+   client that drops the seal along with everything else it has no field for: no revision
+   will ever add to a ref a property that narrows what it asks for. A narrower request is a
+   new op or a new kind of target, and a ref with one of those cannot be cut down into a
+   valid request for more.
+5. **Or write the ref yourself, from nothing.** A client that takes only what `infra.status`
+   and each result offer writes no ref at all. For anything they do not offer (a revert to a
+   revision you choose, a plan of one) you write one: `target` and `op`, plus `stateVersion`
+   for a mutating op on a stack, and no `seal`. Never build one from the parts of a ref you
+   were issued. After `stale_state`, read `infra.status`: the stack moved, so what it offers
+   now is a new offer. A revert in it may go to another revision than the one you were about
+   to send, and an apply is not there at all (plan again). Show a person the new offer
+   before sending it. A result without `actions` (a failed one never has them) offers
+   nothing and rules nothing out: read `infra.status`, which always arrives. When a ledger
+   is too long for a line the server leaves out the oldest sequences (the first `seq` is
+   then above 1) and the `changes` of the ones it keeps, never the latest sequence.
+6. **Name things the way the server did.** A session is its `uri`, an id (`nativeId`) or an
+   id prefix, and a subagent's session is its `uri` and nothing else. A command is an index,
+   `=` followed by its id, an id, or an id prefix. Send an id you were handed as `=<id>`: it
+   is exact, and text made only of the digits `0` to `9` is always an index. An id is unique
+   within its session and no further: two subagents can each have run a command with the
+   same id, and from the session that started them that id then names neither (`not_found`),
+   so send a command's id or index with the session that ran it (`command.sessionUri`), not
+   with the one you listed. An index counts within that session, every branch included and
+   its subagents left out, so it does not move when a list is filtered, and it holds for as
+   long as the harness only appends to the transcript. A `BlobHandle` is read with `output`:
+   `session` is its `sessionUri`, `command` is `=` and its `itemId`, `stream` is its `part`
+   (a part `output` has no stream for, such as `raw`, `diff` or `image`, is `bad_params`; no
+   server sends one yet). To read output with its terminal escapes kept, send `raw: true`
+   with the stream. Compare a uri or send it back; never build one. A uri has room for four
+   levels of subagent; `ae` names every subagent of a Claude session directly under that
+   session, however deep it ran, and `lineage.parent` says what started it.
 7. **Take "not known" at its word.** A token count of `null` is not zero, an absent `usage`
    means the harness reports none, and `atMs`, `pid` and `pidStart` can be `null`. Every string
    is well-formed Unicode, a preview is never cut inside a surrogate pair, and a `...Units`
    field counts UTF-16 code units of the text as sent: a size to show, never an offset.
 8. **Pin the digest.** `hello.contract.digest` is the sha256 of the bytes of the schema file
    the server was built from. Compare it with the file you were written against.
-9. **Run against `ae serve --stdio --grease`.** It adds a property named `x-grease-…` to every
-   object whose properties the contract lists, at a different position each time (a map is
-   left alone: its keys are data). A client that passes its tests against a greased server
-   will not break when the contract grows. It also seals each ref over the grease inside it,
-   so a client that decodes a ref into the fields it knows and encodes it again is told
-   `bad_params` on the spot. No name and no value in the contract starts with `x-grease-`, and
-   a greased server accepts grease inside a ref and nowhere else. It also adds to every list of actions one that
-   cannot be taken, whose id and effect kind start with `x-grease-`: pick an action by its
-   id, never by its place in the list, and give a switch on effect kind a default.
+9. **Frame lines exactly.** UTF-8, no byte order mark, one line feed at the end of each
+   line. A carriage return before it is tolerated as white space, and a blank line is
+   skipped. A line that holds a JSON object with a usable id is a request, and whatever else
+   is wrong with it comes back as an error with that id. Anything else (bytes that are not
+   UTF-8, text that is not JSON, an array, an id of the wrong type or still in use, a
+   `jsonrpc` member) ends the connection with one `id: null` line. Both byte limits in
+   `hello.limits` count a line without its line feed.
+10. **Run against `ae serve --stdio --grease`.** It adds a property named `x-grease-…` to every
+    object whose properties the contract lists, at a different position each time (a map is
+    left alone: its keys are data). A client that passes its tests against a greased server
+    will not break when the contract grows. It also seals each ref over the grease inside it,
+    and remembers the refs it issued, so a client that decodes a ref into the fields it knows
+    and encodes it again is told `bad_params` on the spot, whether or not it kept the seal. No name and no value in the contract starts with `x-grease-`, and
+    a greased server accepts grease inside a ref and nowhere else. It also adds to every list of actions one that
+    cannot be taken, whose id and effect kind start with `x-grease-`: pick an action by its
+    id, never by its place in the list, and give a switch on effect kind a default.
 
 ## The transcript format
 

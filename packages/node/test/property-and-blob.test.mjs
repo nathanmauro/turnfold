@@ -342,7 +342,7 @@ test('Real-transcript integration & conservation invariant on ~/.claude/projects
       }
 
       if (cmd.output.hasSpillover && cmd.output.sourceComplete) {
-        const out = adapter.readCommandOutput(loaded, cmd.ref.itemId, { stream: 'merged' });
+        const out = adapter.readCommandOutput(loaded, cmd.ref, { stream: 'merged' });
 
         if (out.ok && out.units > 0) {
           foundSpillover = true;

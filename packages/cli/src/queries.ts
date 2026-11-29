@@ -131,27 +131,23 @@ function commentaryTextFor(loaded: LoadedClaudeSession, cmd: CommandFact): strin
     return undefined;
   }
 
-  const findIn = (items: readonly { ref: { itemId: string }; kind: string }[]) =>
-    items.find(
-      (it): it is AssistantMessageFact =>
-        it.kind === 'assistant_message' && it.ref.itemId === commentaryId
-    );
+  // An item id is unique within one session and no further: look where the command ran.
+  const ran = loaded.subagents.find((sub) => sub.session.uri === cmd.ref.session);
+  const items: readonly { ref: { itemId: string }; kind: string }[] = ran?.items ?? loaded.items;
 
-  const inMain = findIn(loaded.items);
+  const said = items.find(
+    (it): it is AssistantMessageFact =>
+      it.kind === 'assistant_message' && it.ref.itemId === commentaryId
+  );
 
-  if (inMain) {
-    return inMain.text;
-  }
+  return said?.text;
+}
 
-  for (const sub of loaded.subagents) {
-    const inSub = findIn(sub.items);
+/** The session that ran `cmd`: the transcript's own, or the subagent's it belongs to. */
+function sessionThatRan(loaded: LoadedClaudeSession, cmd: CommandFact): SessionFact {
+  const ran = loaded.subagents.find((sub) => sub.session.uri === cmd.ref.session);
 
-    if (inSub) {
-      return inSub.text;
-    }
-  }
-
-  return undefined;
+  return ran?.session ?? loaded.session;
 }
 
 /**
@@ -214,11 +210,13 @@ function matchCommand(scope: SessionScope, selector: string): ResolvedCommand | 
   const id = exact ? selector.slice(1) : selector;
   const pools = [scope.own, scope.nested];
 
+  // An id is unique within one session. Two subagents may both have it, and then it names
+  // neither: picking one would be picking by the order files were found in.
   for (const pool of pools) {
-    const found = pool.find((entry) => entry.command.ref.itemId === id);
+    const found = pool.filter((entry) => entry.command.ref.itemId === id);
 
-    if (found) {
-      return found;
+    if (found.length > 0) {
+      return found.length === 1 ? found[0] : null;
     }
   }
 
@@ -330,14 +328,14 @@ export function queryExplain(ctx: QueryContext, params: CommandParams): ExplainB
   const { loaded, resolved } = loadCommand(ctx, params);
   const fact = resolved.command;
   const view = describeCommand(fact, commentaryTextFor(loaded, fact));
-  const readOut = ctx.adapter.readCommandOutput(loaded, fact.ref.itemId, { stream: 'merged' });
+  const readOut = ctx.adapter.readCommandOutput(loaded, fact.ref, { stream: 'merged' });
 
   const output = projectOutput(fact.output, readOut.ok ? { merged: readOut.text } : {}, {
     preset: 'detail',
   });
 
   const surface = new Set<SurfaceCap>(['clipboard', 'blob_fetch']);
-  const actions = resolveCommandActions(loaded.session, view, output, { surface });
+  const actions = resolveCommandActions(sessionThatRan(loaded, fact), view, output, { surface });
 
   return {
     index: resolved.index,
@@ -351,7 +349,7 @@ export function queryOutput(ctx: QueryContext, params: OutputParams): OutputBody
   const { loaded, resolved } = loadCommand(ctx, params);
   const itemId = resolved.command.ref.itemId;
 
-  const out = ctx.adapter.readCommandOutput(loaded, itemId, {
+  const out = ctx.adapter.readCommandOutput(loaded, resolved.command.ref, {
     stream: params.stream ?? 'merged',
     raw: params.raw === true,
   });

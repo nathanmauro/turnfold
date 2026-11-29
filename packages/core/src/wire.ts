@@ -162,7 +162,8 @@ export interface InfraRevision {
   /** For a revert: the revision whose spec the stack was converged to. */
   readonly targetRevision?: number;
   readonly summary: { readonly add: number; readonly change: number; readonly destroy: number };
-  readonly changes: readonly InfraPlanChange[];
+  /** Absent when a surface left it out to fit a response limit; `summary` still counts it. */
+  readonly changes?: readonly InfraPlanChange[];
   /** The provider was asked to stop before it finished. */
   readonly interrupted?: boolean;
   readonly detail?: string;
@@ -175,6 +176,10 @@ export interface InfraStackStatus {
   /** Sequence of the last intent: the value a mutating ref must carry as `stateVersion`. */
   readonly stateVersion: number;
   readonly head: HeadStatus;
+  /**
+   * The most recent sequences, oldest first. A surface may leave out older ones to fit a
+   * response limit, never the latest: the first one's `seq` says where the list starts.
+   */
   readonly revisions: readonly InfraRevision[];
 }
 

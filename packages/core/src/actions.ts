@@ -550,7 +550,7 @@ export function resolveCommandActions(
         // Always copy the raw command (sanitized of terminal escape attacks), never label!
         inline: sanitizeDisplayText(cmdView.command),
         complete: true,
-        rawAvailable: true,
+        rawAvailable: false,
       },
     },
     {
@@ -567,7 +567,8 @@ export function resolveCommandActions(
         inline: sanitizeDisplayText(outputView.preview),
         ...(outputView.fullHandle ? { fullHandle: outputView.fullHandle } : {}),
         complete: outputView.complete,
-        rawAvailable: true,
+        // The raw form is read through the handle, so without one there is none to offer.
+        rawAvailable: outputView.fullHandle !== undefined,
       },
     },
     {

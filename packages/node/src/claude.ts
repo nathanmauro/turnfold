@@ -14,6 +14,7 @@ import {
   type CommandFact,
   type FoldDiagnostics,
   type Harness,
+  type ItemRef,
   type SessionFact,
   type SessionTitle,
   type SessionUri,
@@ -462,6 +463,18 @@ function registerLocatorsInStore(
   return updated;
 }
 
+/** Orders subagents by when they started, then by id; one with no start time comes last. */
+function byStart(left: LoadedSubagent, right: LoadedSubagent): number {
+  const leftAt = left.session.startedAtMs ?? Number.POSITIVE_INFINITY;
+  const rightAt = right.session.startedAtMs ?? Number.POSITIVE_INFINITY;
+
+  if (leftAt !== rightAt) {
+    return leftAt < rightAt ? -1 : 1;
+  }
+
+  return left.agentId < right.agentId ? -1 : left.agentId > right.agentId ? 1 : 0;
+}
+
 function discoverSubagentFiles(
   mainTranscriptPath: string
 ): Array<{ agentId: string; path: string }> {
@@ -657,6 +670,14 @@ export class ClaudeTranscriptAdapter {
 
         subFolded.state.isSubagentFile = true;
         const subMat = materializeClaudeFold(subFolded.state);
+
+        // An agent id that cannot be part of a uri leaves the subagent with the uri of the
+        // session that started it. Served under that name its commands would count as that
+        // session's and move its indices, so it is not served at all.
+        if (subMat.session.uri === mat.session.uri) {
+          continue;
+        }
+
         const subCommands = registerLocatorsInStore(
           sub.path,
           subMat.session.uri,
@@ -679,10 +700,14 @@ export class ClaudeTranscriptAdapter {
           diagnostics: subMat.diagnostics,
         });
 
-        for (const cmd of subCommands) {
-          combinedCommands.push(cmd);
-        }
       }
+    }
+
+    // The order they started in, not the order a directory listing happened to give.
+    subagents.sort(byStart);
+
+    for (const sub of subagents) {
+      combinedCommands.push(...sub.commands);
     }
 
     return {
@@ -697,14 +722,22 @@ export class ClaudeTranscriptAdapter {
     };
   }
 
+  /**
+   * Reads the output of the command `ref` names. An item id is unique within one session
+   * and no further, so a command is named by its session as well: a subagent may have run
+   * one with the id of another's.
+   */
   readCommandOutput(
     loaded: LoadedClaudeSession,
-    commandId: string,
+    ref: Pick<ItemRef, 'session' | 'itemId'>,
     opts?: { stream?: 'merged' | 'stdout' | 'stderr'; raw?: boolean }
   ): ReadCommandOutputResult {
     const stream = opts?.stream ?? 'merged';
     const raw = opts?.raw === true;
-    const cmd = loaded.commands.find((c) => c.ref.itemId === commandId);
+
+    const cmd = loaded.commands.find(
+      (c) => c.ref.itemId === ref.itemId && c.ref.session === ref.session
+    );
 
     if (!cmd) {
       return {

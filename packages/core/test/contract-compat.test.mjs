@@ -409,6 +409,76 @@ test('a break does not pass the gate, whichever kind it is', () => {
       /x-agentic\/rules\/0 was removed or reworded/,
     ],
     [
+      'two rules that changed places: a rule is cited by its place',
+      (_defs, schema) => {
+        const rules = schema['x-agentic'].rules;
+
+        [rules[0], rules[1]] = [rules[1], rules[0]];
+      },
+      /x-agentic\/rules\/0 was moved/,
+    ],
+    [
+      'a profile line moved to the end',
+      (_defs, schema) => {
+        const profile = schema['x-agentic'].profile;
+
+        profile.push(profile.shift());
+      },
+      /x-agentic\/profile\/0 was moved/,
+    ],
+    [
+      'the description of the file itself reworded',
+      (_defs, schema) => {
+        schema.description = 'Another promise.';
+      },
+      /^\/description is frozen/,
+    ],
+    [
+      'another dialect of JSON Schema',
+      (_defs, schema) => {
+        schema.$schema = 'http://json-schema.org/draft-07/schema#';
+      },
+      /^\/\$schema is frozen/,
+    ],
+    [
+      'a keyword at the root the gate has no rule for',
+      (_defs, schema) => {
+        schema.$comment = 'Read me first.';
+      },
+      /^\/\$comment is frozen: it was absent/,
+    ],
+    [
+      'a part of x-agentic the gate has no rule for',
+      (_defs, schema) => {
+        schema['x-agentic'].overrides = ['Rule 3 no longer holds.'];
+      },
+      /^\/x-agentic\/overrides is frozen: it was absent/,
+    ],
+    [
+      'a key named __proto__ in a row: it must not vanish from the comparison',
+      (_defs, schema) => {
+        Object.defineProperty(schema['x-agentic'].methods.hello, '__proto__', {
+          value: { x: 1 },
+          enumerable: true,
+          configurable: true,
+          writable: true,
+        });
+      },
+      /x-agentic\/methods\/hello is frozen/,
+    ],
+    [
+      'a keyword named __proto__ on a node',
+      (defs) => {
+        Object.defineProperty(defs.Hello, '__proto__', {
+          value: {},
+          enumerable: true,
+          configurable: true,
+          writable: true,
+        });
+      },
+      /Hello\/__proto__ is frozen: it was absent/,
+    ],
+    [
       'a revision that went backwards',
       (_defs, schema) => {
         schema['x-agentic'].revision = 0;
@@ -450,7 +520,7 @@ test('a break does not pass the gate, whichever kind it is', () => {
       (defs) => {
         defs.InfraStackStatus.properties.revisions.description = 'Newest first.';
       },
-      /InfraStackStatus\/properties\/revisions\/description is frozen: it was "Oldest first\."/,
+      /InfraStackStatus\/properties\/revisions\/description is frozen: it was "The most recent sequences, oldest first\./,
     ],
     [
       'a description added where there was none',

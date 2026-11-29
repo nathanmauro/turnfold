@@ -373,10 +373,12 @@ One JSON object per line in each direction, UTF-8, split on `0x0A`:
   when that is true, so a client that follows the rule cannot loop and never has to know
   which op it is confirming. A revert is one ref sent twice with the token between: the
   token, not a second hash on the op, is what binds the second step to the plan shown. A
-  refusal names that plan in `planHash` (revision 2), `plan_drifted` shows the plan as it is
-  now and carries no token (its ref names the old plan, so the same ref would not do), and
-  a plan left out of an oversize line can be read again with `infra_plan`, naming
-  `targetRevision` for a revert, and confirmed only when the two hashes are equal.
+  refusal names that plan in `planHash`, and `plan_drifted` shows the plan as it is now and
+  carries no token (its ref names the old plan, so the same ref would not do). A refusal
+  whose plan was left out of an oversize line carries no token either: a plan nobody could
+  read is not confirmed, and the largest plans are the ones most worth reading. A token is
+  good once, for ten minutes, and until the stack is asked about again; one the authority
+  does not accept counts as absent, so the answer is the question again with a new token.
 - **Two doors left open, both shut to a client that does not ask.** A line without `ok` is
   not a response: a server writes one only on a connection whose client asked for it, by a
   means a later revision defines (progress, events). And a connection speaks `agentic/1`
@@ -438,12 +440,20 @@ init`, which binds a stack to a spec directory, is not a method at all. Response
   and in `--json` documents; a preview is never cut inside a pair, and a `...Units` count is
   of the text as sent.
 - **Limits** (reported by `hello`): request lines up to 1 MiB, 64 requests accepted and not yet
-  answered, response lines up to 8 MiB. A larger read result is `result_too_large`, naming
-  `limit` as the way out. An `execute` result must always arrive, so one that is too large is
-  sent without its `data` and with `dataOmitted: true`, and if that is still too large,
-  without its `actions` as well: a plan and what a stack offers can be read again, the
-  confirm token, the `planHash` it is bound to and the receipt cannot. When 64 requests are in flight, or 8 MiB of responses
-  are unwritten, the server stops reading. It never drops a request or a response.
+  answered, response lines up to 8 MiB, each counted without its line feed. A larger read
+  result is `result_too_large`, naming `limit` (or `recent`) where the method has one. An
+  `execute` result must always arrive, so one that is too large is sent without its `data`
+  and with `dataOmitted: true`, and if that is still too large, without its `actions` as
+  well: a plan and what a stack offers can be read again, the receipt cannot. A confirm
+  token stays behind with the plan it asks about. `infra.status` must always arrive too,
+  since every recovery path starts there and a ledger only grows: it sheds the `changes` of
+  every sequence but the latest, then the older sequences (the first `seq` is then above
+  1), and last the `changes` of the latest. When 64 requests are in flight, or 8 MiB of
+  responses are unwritten, the server stops reading. It never drops a request or a response.
+- **Framing.** Lines are UTF-8 with no byte order mark and end in one line feed. A carriage
+  return before it is white space, a blank line is skipped, and a line that holds a JSON
+  object with a usable id is a request: whatever else is wrong with it (`"method": 42`) is
+  an error for that id and the connection goes on. Anything else ends it.
 - **Order.** Requests are dispatched in arrival order. Reads answer in that order; `execute`
   is asynchronous, so its answer can arrive after later reads. Match by `id`. Two requests in
   flight under one `id` end the connection (`duplicate_id`); an id whose answer has been
@@ -541,9 +551,14 @@ reports are one thing.
   spot. Key order is not content to the gate (two nodes that differ only in it compare
   equal, so a reordered row is not reported as a break), but it is to the digest, so a file
   that differs at all from a frozen one must carry a higher revision.
-  Revision 2 is the first to go through the gate: five optional properties (`actions` on
-  three results, `ExecuteRefused.planHash`, `OpInfraPlan.targetRevision`) and two rules,
-  with the frozen revision 1 file untouched. It is not frozen yet.
+  The gate also compares what is outside the definitions: the file's own title and
+  description, any key at the root or in `x-agentic` it has no rule for, and the place of
+  every rule and profile line (a rule is cited by its number, so one may be added at the
+  end and none moved). Its canonical form has no prototype, so a key named `__proto__`
+  cannot vanish from a comparison. For a night there was a revision 2 (the actions, the
+  plan hash on a refusal and a plan of an earlier revision, slice 5). Nothing had been
+  published, so the third outside read folded it back: revision 1 is the file as it
+  stands, and the first change after publication will be the first real revision 2.
 - **A description is frozen like any other key.** Descriptions are where the contract says
   "oldest first", "tried in that order", "a replace counts as one add and one destroy", and
   a gate that let them be reworded let those flip with a revision bump. Sorting sentences
@@ -557,8 +572,9 @@ reports are one thing.
   that needs no such bookkeeping is one nobody gets wrong.
 - **What the freeze does not cover.** A definition marked `x-agentic-stability:
 experimental` (16 of 120: the session ops, slots, fork and continuation lineage, the
-  approval phase, the send receipt) is a shape no server implements yet. It may change freely, may not vanish, and
-  is frozen from the revision that drops the mark. `unstable` (`Diagnostics`) is the same
+  approval phase, the send receipt) is a shape that may still change. It may not vanish,
+  and is frozen from the revision that drops the mark. `ae` produces none of them; the
+  contract does not say no server does, or one could never be tried out before it is frozen. `unstable` (`Diagnostics`) is the same
   for good, and it is produced today. The coverage gate below is what keeps the mark
   honest, in both directions: a stable shape must be produced by real code, and an
   experimental one must never be written by a server or by `ae --json`. The second half
@@ -572,14 +588,16 @@ experimental` (16 of 120: the session ops, slots, fork and continuation lineage,
   reader in both languages do exactly that, and the gate pins the JSON type of every
   unpromised definition and the discriminator value of every unpromised member of a
   promised union, or a changed one would start matching as a stable sibling or fail a
-  client that validates as the README tells it to. A client never sends one.
+  client that validates as the README tells it to. A client never writes one; inside a ref
+  a server issued it goes back with the ref, untouched.
 - **A ref a server issued goes back verbatim.** A client sends back exactly the `ActionRef`
   an action carried, adding only `confirmToken`. It never rebuilds one from parts it
   understood, and it never runs the tolerant reader over one: a ref with what a newer server
   added taken off is a different request, and the strict server would accept it and act on
   the default. `ActionRef` is marked `x-agentic-verbatim`, and both readers (TypeScript and
   Python) leave such a value whole and check it for its JSON type only. Verbatim means the
-  JSON value: key order and the spelling of a number are not part of it, everything else is.
+  JSON value a parser yields: key order, white space and how a number or a string is
+  spelled are not part of it, everything else is.
 - **And the server can tell when one did not.** Advice does not survive a client that
   decodes into structs, the default in Go, Rust and Java: what it sends back is a
   well-formed ref with the newer property gone, and nothing distinguishes it from a ref the
@@ -592,8 +610,19 @@ experimental` (16 of 120: the session ops, slots, fork and continuation lineage,
   purpose. It is not a secret and not authority: a client may write an unsealed ref for
   anything, and every ref meets every gate, so forging a seal buys nothing that leaving it
   off does not. What it catches is stripping, and a keyed seal would only add a secret to
-  manage and a reason to believe a sealed ref deserves more trust.
-- **The server issues the refs (revision 2, slice 5).** `infra.status` and every `done` or
+  manage and a reason to believe a sealed ref deserves more trust. Its scope is stated: a
+  sealed ref is good on the connection that issued it, a server may take it for longer
+  (`ae` does, since the digest has no key), and a seal a server does not know is
+  `bad_params` with one remedy, read again.
+- **What the seal cannot catch, a rule does.** The likeliest lossy client drops the seal
+  with everything else it has no field for, and what is left is a legal client-written
+  ref. So the contract promises that no revision adds to a ref a property that narrows
+  what the ref without it asks for: a narrower request is a new op or a new kind of
+  target, and a ref with one of those cannot be cut down into a valid request for more. A
+  greased server goes further and remembers the refs it issued (`serve.ts`, the last 4096),
+  so one that comes back with seal and grease both gone is `bad_params` in a client's own
+  test run.
+- **The server issues the refs (slice 5).** `infra.status` and every `done` or
   `refused` result of `execute` carry optional `actions`: what the server offers next for
   the stack, each an `ActionDescriptor` whose `invoke` effect holds the ref to send back.
   After a plan or a drift check that found changes, the apply among them names exactly that
@@ -638,7 +667,7 @@ handed, and nothing in it depends on the TypeScript (`contract/README.md` is its
   implementation gets wrong are there on purpose: a boolean is not an integer, `1.0` and
   `1e2` are, length counts code points, `$` is the end of the string and not the place before
   a final newline, a pointer escapes `/` and `~`. `vectors/read.json`: values from a newer
-  server, and what a client of this schema reads from them. 153 cases in all, among them a
+  server, and what a client of this schema reads from them. 155 cases in all, among them a
   sealed ref, nested subagent uris, a fragment kind nobody has defined, `=<id>`, null
   counts, an unknown refusal carried as it came, and an unpromised member checked for its
   type only.
@@ -1135,7 +1164,7 @@ export type Op =
   | { op: 'diff' }
   // One home per fact: the stack is on the target, the hash and revision are on the op.
   // Provider and spec path never cross the wire (§3.6.1).
-  // `targetRevision` on a plan (revision 2): plan the spec that revision recorded, as a
+  // `targetRevision` on a plan: plan the spec that revision recorded, as a
   // revert to it would, and leave the working spec alone.
   | { op: 'infra_plan'; targetRevision?: number }
   | { op: 'infra_apply'; planHash: string }
@@ -1266,7 +1295,7 @@ export type ExecuteResult =
       detail?: string;
       confirmToken?: string; // present exactly when the refusal is a question
       // The plan this is about: the one the token is bound to, or with plan_drifted the
-      // plan as it is now. Here even when `data` had to be left out (revision 2).
+      // plan as it is now. Here even when `data` had to be left out.
       planHash?: string;
       data?: ExecuteData; // the plan as it is now, with needs_confirmation and plan_drifted
       dataOmitted?: boolean;
@@ -1482,10 +1511,9 @@ specDigest, changes[{address, fingerprint}]}`. Both halves are needed. The spec 
   future op. The second step is the first ref again with the token: the token is bound to
   (stack, revert, planHash, stateVersion, targetRevision), so the op names no hash, and a
   plan that moved in between is shown and asked about again, never run.
-- **A plan of revision N (`infra_plan` with `targetRevision`, revision 2)** restores, plans
-  and puts back the same way, in the stack's lane, and never claims anything. It is how a
-  revert is reviewed without asking for one, and how the plan behind a refusal is read again
-  when the line had no room for it. A read-only server carries it.
+- **A plan of revision N (`infra_plan` with `targetRevision`)** restores, plans and puts
+  back the same way, in the stack's lane, and never claims anything. It is how a revert is
+  reviewed without asking for one. A read-only server carries it.
 - **`reversible`** is spec-reversible only: a prior revision exists and no change deletes or
   replaces. It is a warning on the confirmation, with the offending addresses in
   `irreversible`; it says nothing about data a deleted resource held.
@@ -1902,11 +1930,15 @@ lines` on every file.
    validates strictly; everything the three `resolve*Actions` functions produce is an
    `ActionDescriptor`; a ref taken from a descriptor is a valid request as it stands; every
    error carries the phase its code implies; an oversized `execute` result loses `data`,
-   then `actions`, and keeps its token and `planHash`; an unknown property at any depth of a
+   then `actions`, keeps its `planHash` and loses the token of a question it could not
+   show; an oversized status sheds changes and older sequences and still arrives; a line is
+   framed one way (blank lines, a byte order mark, a method that is not a string, limits
+   that do not count the line feed); an unknown property at any depth of a
    request is `bad_params` before the authority is called; an issued ref with anything
    changed under its seal is `bad_params` before the authority hears of it, while key order
    and the spelling of a number are not a change and a ref with the seal taken off is a
-   client-written ref that meets every gate; a transcript holding half a surrogate pair
+   client-written ref that meets every gate, except under grease, where the server
+   remembers what it issued and turns it away; a transcript holding half a surrogate pair
    comes out as well-formed Unicode on the wire and in `--json` documents, one unit for one
    unit; and the linter turns away a grease value and a stability mark on a property. Each
    of these was checked by breaking the code and watching a test fail. At
@@ -2157,16 +2189,123 @@ issued and where they come back; `revertTargetOf` and the pending revert in what
 offers; the Python client's reader and validator; every vector and transcript re-cut or
 re-recorded; and the mutation check of §7.3 gate 11.
 
+**The freeze, re-cut a third time (2026-11-29, branch `slice-3`).** The third Logos read
+(`~/.blackbox/evals/agentic-sdk-logos/2026-11-29-r1-recut2-redteam.md`) came back with 32
+findings, five of them blockers. Before any wording was changed, two readers went through the
+code with one question each, what the server does today, so that every sentence frozen here
+describes behaviour and not intent. They found ten bugs on the way; the ones in the wire are
+fixed below, the ones in the authority are listed as open. 29 findings changed something, one
+waits, and two needed nothing.
+
+1. **An omitted plan made a literal client loop or confirm blind. Accepted, and stricter
+   than proposed.** Revision 2 is folded into revision 1: nothing was published, so there
+   was no reason for revision 1 to ship the hole revision 2 existed to close. A refusal
+   whose plan was left out carries no token at all (the proposal allowed one when
+   `infra_plan` could return the plan whole, which a server cannot know without building
+   the other response). `dataOmitted` no longer says "read it again with a plan".
+2. **The profile forbade what a rule required. Accepted, one part done differently.**
+   `experimental` is "may still change", and a client "does not write one; inside a ref a
+   server issued it goes back with the ref". The proposal to make `lineage` optional is
+   answered by what `root` means: a session the server knows no origin for. The Claude
+   fold was already saying `root` of every session that is not a subagent, resumed ones
+   included, so the old sentence ("nothing else started it") was false on the wire today.
+3. **`infra.status` was the mandated recovery read and unbounded. Accepted.** `revisions`
+   is "the most recent sequences", `changes` is optional, and the server sheds in that
+   order. A cut list is told by its first `seq`.
+4. **Selectors resolved differently in two implementations. Accepted, each part.** ASCII
+   digits, leading zeros, 0 and past-the-end; the order of the four lookups; an id is
+   unique within its session and no further; a session id is a `nativeId`; a handle's uri
+   has no fragment; `limit` applies last; subagents at any depth, in the order they
+   started; an index holds "while the transcript only grows".
+5. **The seal missed the client that drops it. Accepted.** The no-narrowing rule, "seals
+   every ref it issues", and a greased server that remembers what it issued (§3.3.2).
+6. **A rule told a client to build a ref from an issued one. Gone with finding 1:** with no
+   token on an unshown plan there is no hash to go and compare.
+7. **`ExecuteDone.actions` was wrong for a plan of an earlier revision. Accepted.**
+8. **An unaccepted token was undefined. Accepted.** It counts as absent, a token is good
+   once, for a limited time and until the target is asked about again, and a client with
+   nobody watching stops the second time it is asked.
+9. **Two refs claimed to be the one to send. Accepted.** Either is: the token is bound to
+   the plan, not to the bytes of a ref.
+10. **`ConfirmToken` was bound to "the plan" for every op. Accepted.**
+11. **"`plan_drifted` carries no token" was not in the file. Accepted.** It is in the rule.
+12. **After `stale_state` the offered revert may go elsewhere. Accepted.** A new offer is
+    shown again before it is sent.
+13. **A seal's scope was undefined. Accepted** (§3.3.2).
+14. **One product's facts in frozen descriptions. Accepted.** `provider`, `surface`,
+    `InfraInitResult`, `OpInfraRevert` and `reversible` no longer name `ae`'s providers,
+    surfaces or working tree.
+15. **`spokenText` promised redaction. Accepted.** By pattern, best effort, not a promise.
+16. **`stateLabel` could hide a failure. Accepted, in the code too.** A settled command that
+    went to the background shows `background` only when its outcome is not a failure.
+17. **"The spelling of a number" left string escapes in the value. Accepted.**
+18. **Rule strings ambiguous as frozen. Accepted, each.** What a request is; `unknown_method`
+    before `bad_params`; a later `hello`; "need never write a ref"; "a refusal names the
+    plan"; the fixed list of three actions on a status.
+19. **An absent description is frozen absent. Accepted for the ones named,** and the profile
+    says a later rule may narrow what was left open and never contradicts.
+20. **Profile gaps. Accepted.** `x-agentic-brand`, why `additionalProperties: false` is not
+    on a ref, and the epoch of every `...AtMs`.
+21. **Nullable fields.** Nothing beyond finding 2.
+22. **A gate that reads "never" sentences. Waits.** Pairing prose with shapes needs a
+    notation the file does not have.
+23. **A contradicting rule passes the gate. Half accepted.** Rules can no longer be moved;
+    a rule that contradicts an earlier one is still a review's job.
+24. **The gate skipped the root. Accepted.** Title, description, `$schema`, and any key it
+    has no rule for.
+25. **`__proto__` vanished from the gate's canonical form. Accepted.** `canonicalJson`,
+    which seals and plan hashes use, builds a string and was not affected.
+26. **Grease in a property name.** The linter already refused it.
+27. to 32. **README against the schema. Accepted, each:** "may carry actions", the
+    `stale_state` path, when a client does write a ref, parts `output` cannot read, the
+    dropped seal, and what an equal revision with another digest means.
+
+What the read could not tell without the authority, and the answers: a mutating op on a
+head that is `in_progress` is `owned_elsewhere`, never `stale_state`, so a literal client
+does not spin; a mutation proceeds from `in_doubt` after recording the head as `unknown`
+(the description of `HeadStatus` now says so); a confirmed revert whose plan is empty is
+`done` with no receipt and the working spec as it was.
+
+Found on the way, in the wire, and fixed with a test each:
+
+- The actions `explain` returned for a subagent's command were about the session that
+  started the subagent, and output was looked up by item id alone, so two subagents with
+  the same tool-use id could be served each other's output.
+- An id two subagents share picked whichever file the directory listed first. It names
+  neither now, and subagents are listed in the order they started.
+- A subagent whose agent id cannot be part of a uri was served under its parent's uri,
+  which moved the parent's indices whenever subagents were loaded. It is not served.
+- `rawAvailable` was true on every copy, the command's included. It follows the handle.
+- `maxResponseBytes` counted the line feed and `maxLineBytes` did not; a byte order mark
+  was swallowed; a method that was not a string was reported as "unknown method:
+  undefined"; `result_too_large` advised `limit` on methods that have none.
+- 22 mutants of this section's fixes and of the greased actions were each run, and each
+  failed a test or the build.
+
 Not done, and known:
 
-- A third outside read of the re-cut contract. Revision 1 is not published, so it stays a
-  candidate until that read comes back clean; revision 2 is frozen after it.
+- The working tree is the scratch space of a revert's plan. Planning an earlier revision
+  writes its spec into the working tree and puts the old one back afterwards, and the lane
+  that serialises this is per process. So two processes doing it at once can leave the
+  tree on an old spec after what were refusals or reads; an edit made during the plan is
+  overwritten by the put-back; and a kill between the two leaves the earlier spec in
+  place (drift reports it as pending). The contract text no longer says where the spec is
+  put, so the fix (plan a copy, or a cross-process lock) changes no frozen sentence.
+- One confirm token per stack, and presenting any string spends it. Two clients confirming
+  on one stack cancel each other, and a provider whose plan hash is not stable asks for
+  ever; the rule tells an unattended client to stop the second time.
+- `headStatus` trusts its own pid without checking the process start time.
+- A dirty working spec is still offered a revert that can only be refused `spec_dirty`.
+- A session's uri is built from the id in its first line and resolved by its file name.
+  The two were equal in 1500 of 1500 transcripts on this machine; nothing enforces it.
+- `output` cannot page: a command that wrote more than the response limit cannot be read
+  over the wire. Paging is an addition (two optional params), so it is not frozen out.
+- A rule that contradicts an earlier one passes the gate (finding 23), and "never"
+  sentences are not checked against shapes (finding 22).
 
-- A server killed between restoring an earlier spec and planning it leaves that spec in the
-  working tree; drift reports it as pending.
-
-Next: the third read and the freeze of revision 2; then a `cockpit-svc` provider behind the
-same `InfraProvider` seam, which needs a read-only plan verb in `cockpit-svc` first.
+Next: the working-tree item above, since it is the one place a read can change something;
+then a `cockpit-svc` provider behind the same `InfraProvider` seam, which needs a read-only
+plan verb in `cockpit-svc` first.
 
 1. Ship `core/fold/codex.ts` + `node/codex/{adapter,owner}.ts` (`ordinal === 0`, dual-stream
    `call_id` dedupe, observational `lsof`/IPC probe).

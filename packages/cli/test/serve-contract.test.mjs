@@ -208,10 +208,110 @@ test('every error says whether the request started', async (t) => {
   }
 });
 
+test('a line is framed one way: what is skipped, what is a request, what ends the connection', async (t) => {
+  const { root } = createFixtureRoot();
+
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const hello = (id, more = '') => `{"id":${id},"method":"hello"${more}}`;
+  const client = inProcess(serve, { roots: [root] });
+
+  // Blank lines are skipped, a carriage return before the line feed is white space, and a
+  // line with a usable id is a request whatever else is wrong with it: the connection goes on.
+  client.raw(
+    [
+      '',
+      ' \t\r',
+      `${hello(1)}\r`,
+      '{"id":2,"method":42}',
+      '{"id":3}',
+      hello(4, ',"params":{"schema":"agentic/1"}'),
+      hello(5, ',"params":{"schema":"agentic/2"}'),
+      '{"id":6,"method":"nope","params":{"session":7}}',
+      hello(7),
+      '',
+    ].join('\n')
+  );
+
+  const last = await client.send('hello', undefined, 99);
+  const answers = client.lines.map((line) => [line.id, line.ok ? 'ok' : line.error.code]);
+
+  assert.deepEqual(answers, [
+    [1, 'ok'],
+    [2, 'unknown_method'],
+    [3, 'unknown_method'],
+    [4, 'ok'],
+    [5, 'unsupported_schema'],
+    [6, 'unknown_method'],
+    [7, 'ok'],
+    [last.id, 'ok'],
+  ]);
+
+  assert.match(client.lines[1].error.message, /method must be a string/);
+
+  // A hello after the first changes nothing and is answered as the first was.
+  assert.deepEqual(client.lines[3].result, client.lines[0].result);
+  assert.deepEqual(last.result, client.lines[0].result);
+
+  // What is not a request ends the connection, with one id null line and nothing after it.
+  // Input ends after each, so a server that took the line as a request stops as well, and
+  // the difference is an assertion that fails, not a wait that never ends.
+  const ends = [
+    ['a byte order mark', `﻿${hello(1)}\n`, 'parse_error'],
+    ['a form feed is not white space', '\f\n', 'parse_error'],
+    ['a member named jsonrpc', '{"jsonrpc":"2.0","id":1,"method":"hello"}\n', 'invalid_request'],
+    ['a string', '"hello"\n', 'invalid_request'],
+  ];
+
+  for (const [what, bytes, code] of ends) {
+    const faulted = inProcess(serve, { roots: [root] });
+
+    faulted.raw(bytes);
+    faulted.input.end();
+    await faulted.server.done;
+
+    assert.equal(faulted.lines.length, 1, what);
+    assert.deepEqual([faulted.lines[0].id, faulted.lines[0].error.code], [null, code], what);
+  }
+
+  // A limit counts the line without its line feed, and a line of exactly the limit is in.
+  const exact = hello(1);
+  const fits = inProcess(serve, { roots: [root], limits: { maxLineBytes: exact.length } });
+
+  fits.raw(`${exact}\n`);
+  assert.equal((await fits.send('hello', undefined, 2)).ok, true);
+  assert.equal(fits.lines[0].ok, true);
+
+  const over = inProcess(serve, { roots: [root], limits: { maxLineBytes: exact.length - 1 } });
+
+  over.raw(`${exact}\n`);
+  over.input.end();
+  await over.server.done;
+  assert.equal(over.lines[0].id, null);
+
+  // The same on the way out: a response of exactly the limit is written, one byte less is not.
+  // (A hello would not do here: it reports the limit, so its length moves with it.)
+  const listed = await client.send('sessions', {}, 100);
+
+  assert.equal(listed.result.sessions.length, 1);
+
+  const room = Buffer.byteLength(JSON.stringify(listed));
+
+  for (const [maxResponseBytes, code] of [
+    [room, undefined],
+    [room - 1, 'result_too_large'],
+  ]) {
+    const sized = inProcess(serve, { roots: [root], limits: { maxResponseBytes } });
+    const answer = await sized.send('sessions', {}, 100);
+
+    assert.equal(answer.error?.code, code);
+  }
+});
+
 // Room for what a stack offers next, sealed refs and all, and for nothing as long as a plan.
 const NARROW_BYTES = 4096;
 
-test('an execute result too large to send loses its data, never its token or its receipt', async (t) => {
+test('a result too large to send loses its data, and the token of a question it could not show', async (t) => {
   const files = Object.fromEntries(
     Array.from({ length: 300 }, (_, index) => [`file-${String(index).padStart(3, '0')}.txt`, 'x'])
   );
@@ -242,18 +342,26 @@ test('an execute result too large to send loses its data, never its token or its
   assert.deepEqual(Object.keys(slimPlan).sort(), ['actions', 'dataOmitted', 'outcome']);
   assert.deepEqual(offered.op, { op: 'infra_apply', planHash: plan.planHash });
 
-  // The refusal that asks for confirmation keeps the token it exists to deliver.
+  // A refusal that asks for confirmation and cannot show its plan is not a question: the
+  // token stays behind with the plan, and the refusal says why.
   const op = { op: 'infra_apply', planHash: plan.planHash };
-  const asked = await narrow.execute(makeRef(op, plan.stateVersion));
+  const unasked = await narrow.execute(makeRef(op, plan.stateVersion));
 
-  assert.equal(asked.outcome, 'refused');
-  assert.equal(asked.reason, 'needs_confirmation');
-  assert.equal(asked.dataOmitted, true);
-  assert.equal('data' in asked, false);
+  assert.equal(unasked.outcome, 'refused');
+  assert.equal(unasked.reason, 'needs_confirmation');
+  assert.equal(unasked.dataOmitted, true);
+  assert.equal('data' in unasked, false);
+  assert.equal('confirmToken' in unasked, false);
+  assert.match(unasked.detail, /over the response limit/);
+
+  // It still names the plan, so a client can tell which one it was not shown.
+  assert.equal(unasked.planHash, plan.planHash);
+
+  // Where the plan can be read the question is asked, and the answer is good on any surface.
+  const asked = await wide.execute(makeRef(op, plan.stateVersion));
+
+  assert.equal(asked.data.planHash, plan.planHash);
   assert.equal(typeof asked.confirmToken, 'string');
-
-  // It still names the plan the token is bound to, so the plan can be read and compared.
-  assert.equal(asked.planHash, plan.planHash);
 
   // And the apply keeps its receipt: the caller always learns what was claimed.
   const applied = await narrow.execute(makeRef(op, plan.stateVersion, asked.confirmToken));
@@ -270,13 +378,27 @@ test('an execute result too large to send loses its data, never its token or its
   });
   assert.equal(Object.keys(readLive(world.liveDir)).length, 300);
 
+  // The status always arrives as well: every recovery path starts there. What the one
+  // sequence changed stays behind, still counted, and what the stack offers is kept.
+  const status = await narrow.send('infra.status', { stack: 'demo' });
+  const [only] = status.result.status.revisions;
+
+  assert.equal(only.seq, 1);
+  assert.equal('changes' in only, false);
+  assert.deepEqual(only.summary, { add: 300, change: 0, destroy: 0 });
+  assert.ok(status.result.actions.some((action) => action.id === 'infraPlan'));
+
+  const whole = await wide.send('infra.status', { stack: 'demo' });
+
+  assert.equal(whole.result.status.revisions[0].changes.length, 300);
+
   // The same result through a server with room is whole.
   const drift = await wide.execute(makeRef({ op: 'infra_drift' }, 1));
 
   assert.equal(drift.data.kind, 'infra_drift');
   assert.equal('dataOmitted' in drift, false);
 
-  // With no room for the actions either, they go too. The token never does.
+  // With no room for the actions either, they go too.
   const tiny = inProcess(serve, {
     authority: world.authority,
     allow: ['infra_apply'],
@@ -287,6 +409,12 @@ test('an execute result too large to send loses its data, never its token or its
 
   assert.equal(again.reason, 'stale_state');
   assert.equal('actions' in again, false);
+
+  // A status has nothing left to shed by then, and says so without advice that does not apply.
+  const none = await tiny.send('infra.status', { stack: 'demo' });
+
+  assert.equal(none.error.code, 'result_too_large');
+  assert.doesNotMatch(none.error.message, /limit"/);
 
   const fresh = await wide.execute(makeRef({ op: 'infra_plan' }, 1));
 
@@ -567,12 +695,41 @@ test('a greased server seals over its grease: a ref a client decoded and re-enco
 
   assert.equal(world.executed, 0);
 
+  // The likelier client drops the seal with everything else it has no field for. No seal is
+  // left to fail, so a greased server remembers what it issued: the same ref with seal and
+  // grease both gone is told apart from one a client wrote, with a token on it or without.
+  const { seal: _seal, ...unsealed } = stripGrease(ref);
+
+  assert.deepEqual(checkContract('ActionRef', unsealed, { strict: true }), []);
+
+  for (const rebuilt of [unsealed, { ...unsealed, confirmToken: 'a-token-of-16-chars' }]) {
+    const { error } = await ask('execute', { ref: rebuilt });
+
+    assert.deepEqual([error?.code, error?.phase], ['bad_params', 'rejected']);
+    assert.match(error.message, /^\/params\/ref was issued with a seal and came back without it/);
+  }
+
+  assert.equal(world.executed, 0);
+
+  // A server that does not grease has nothing to hold such a ref to, and takes it.
+  const plain = rawServer({ authority: world.authority });
+  const taken = await plain('execute', { ref: unsealed });
+
+  assert.equal(taken.result.outcome, 'done');
+  assert.equal(world.executed, 1);
+
+  // A ref the client wrote itself, from nothing it was issued, is a request like any other.
+  const own = await ask('execute', { ref: { target: unsealed.target, op: unsealed.op } });
+
+  assert.equal(own.result.outcome, 'done');
+  assert.equal(world.executed, 2);
+
   // The ref as it came, grease and all, is the request.
   const planned = await ask('execute', { ref });
 
   assert.equal(planned.ok, true);
   assert.equal(planned.result.outcome, 'done');
-  assert.equal(world.executed, 1);
+  assert.equal(world.executed, 3);
 });
 
 /** A config root whose one session ran a command with half a surrogate pair in it. */

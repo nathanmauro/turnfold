@@ -5,7 +5,7 @@
   "description": "The contract between the Agentic Engineer SDK and anything that drives it: every line of ae serve --stdio and every document ae prints with --json. This file is the source. The TypeScript types are checked against it, the server validates requests with it, and the tests validate every response with it. Print it with ae schema.",
   "x-agentic": {
     "schema": "agentic/1",
-    "revision": 2,
+    "revision": 1,
     "profile": [
       "Keywords: type, properties, required, additionalProperties, items, const, enum, oneOf, $ref, pattern, minLength, maxLength, minimum, maximum, description.",
       "type is one JSON type, or [type, \"null\"]. A property is optional or nullable, never both.",
@@ -14,31 +14,36 @@
       "An integer states its minimum and maximum. All are within the IEEE 754 safe range.",
       "String lengths count Unicode code points. Patterns are anchored and use only literals, classes, groups, alternation, counted repeats and ? after a group.",
       "x-agentic-known lists the values of an open enum; x-agentic-unknown is the known value to read an unknown one as, or null to carry it as an opaque string.",
-      "x-agentic-verbatim marks a value that is sent back. A reader checks its JSON type and nothing inside it, never applies the rules for responses inside it, and sends back the JSON value that arrived, unknown properties and all: key order and the spelling of a number are not part of a value, everything else is. To show what one says, it reads a copy.",
+      "x-agentic-verbatim marks a value that is sent back. A reader checks its JSON type and nothing inside it, never applies the rules for responses inside it, and sends back the JSON value that arrived, unknown properties and all. The value is what a JSON parser yields: key order, white space and how a number or a string is spelled are not part of it, everything else is. To show what one says, it reads a copy.",
       "enum is used only where the list can never grow, and x-agentic-closed says why. A oneOf that carries x-agentic-closed can never gain a member, and a member it lacks is invalid for every reader.",
-      "x-agentic-stability sits on a definition and nowhere else: experimental marks a shape no server implements yet, unstable one whose contents are not promised. A reader checks a value of a shape its own file marks either way for its JSON type and, in a union, its discriminator, and for nothing else: it may show the value and never acts on what is inside. A client does not send one.",
+      "x-agentic-stability sits on a definition and nowhere else: experimental marks a shape that may still change, unstable one whose contents are never promised. A reader checks a value of a shape its own file marks either way for its JSON type and, in a union, its discriminator, and for nothing else: it may show the value and never acts on what is inside. A client does not write one; inside a ref a server issued it goes back with the ref, untouched.",
       "A property named ...Units counts UTF-16 code units of the text it measures, the unit previews are cut in. It is a size to show and compare, never an offset into anything.",
-      "A description is part of the promise. Where it says what a value means, in what order things come or how they are counted, a peer may rely on it, and it is frozen with the shape it describes."
+      "A description is part of the promise. Where it says what a value means, in what order things come or how they are counted, a peer may rely on it, and it is frozen with the shape it describes.",
+      "x-agentic-brand names a kind of value that code written from this file should not mix with another kind. It changes nothing about which values are valid.",
+      "additionalProperties false is written on the shapes that occur only in a request. A shape that occurs in a response as well (an ActionRef and everything inside it) does not carry it, and rule 0 closes it in a request all the same: a server validates with something that knows which of the two it is reading.",
+      "A property named atMs or ...AtMs is a time in milliseconds since 1970-01-01T00:00:00Z, by the clock of the machine that recorded it. Any other property named ...Ms is a length of time in milliseconds.",
+      "Where this file leaves something unsaid, a later revision may say it, in a rule. A rule narrows what was left open and never contradicts a description or an earlier rule."
     ],
     "rules": [
-      "Requests are closed all the way down. A server validates them strictly: an unknown property, an unknown enum value or an unknown union member anywhere in a request is bad_params.",
+      "Requests are closed all the way down. A server validates them strictly: a method it does not have is unknown_method, whatever else the request says, and an unknown property, an unknown enum value or an unknown union member anywhere in a request for a method it has is bad_params.",
       "Responses are open. A client ignores properties it does not know, reads an unknown open-enum value as its x-agentic-unknown, and treats a union member with an unknown discriminator as one it cannot act on. It does none of that inside a value marked x-agentic-verbatim.",
-      "Every request line the server reads that has a usable id gets exactly one response line carrying that id: a result or an error. A usable id is a string of 1 to 128 code points or an integer in the safe range, and it may be used again once its response is written. A line whose id is still unanswered cannot be told from the request before it: it gets no response of its own and ends the connection (duplicate_id). 7 and 7.0 are one id, 7 and \"7\" are two, and a server writes an integer id in digits only.",
-      "A response with id null is the last line the server writes. It writes one only when it ends the connection over input it cannot attribute to a request: a line that is not a request, a line with no usable id or with one still unanswered, a line over the limit, or input that ends in the middle of a line. Every request before that was answered first, and nothing after it was read, so a request with no answer by then never ran.",
+      "A request is a line that holds one JSON object with a usable id that no unanswered request is using, and with no member named jsonrpc. Whatever else is wrong with it is an error that carries its id, and the connection goes on. Every request the server reads gets exactly one response line carrying its id: a result or an error. A usable id is a string of 1 to 128 code points or an integer in the safe range, and it may be used again once its response is written. A line whose id is still unanswered cannot be told from the request before it: it gets no response of its own and ends the connection (duplicate_id). 7 and 7.0 are one id, 7 and \"7\" are two, and a server writes an integer id in digits only.",
+      "A response with id null is the last line the server writes. It writes one only when it ends the connection over input that is not a request: a line that is not UTF-8 or not JSON, one that is not an object, one with no usable id or with one still unanswered, one with a member named jsonrpc, a line over the limit, or input that ends in the middle of a line. Every request before that was answered first, and nothing after it was read, so a request with no answer by then never ran.",
       "A server that ends for any other reason (input that ends after a whole line, a signal) writes no id null line and answers every request it read. Output that ends with a request unanswered and no id null line means the server or the connection was cut off: nothing is known about that request.",
       "ok false means the request has no result: the server did not start it (rejected) or could not answer it (failed). What the authority decides about an op is always a result and arrives with ok true: a refusal and a failed apply are results, so branch on outcome. An op the server was not started to carry never reaches the authority: it is the error not_permitted, and hello.allow says beforehand which mutating ops it carries.",
       "error.phase and result.outcome are the classifications, and both are closed. error.code and reason explain them and may gain values. phase says whether the request started, not whether to send it again: shutting_down is rejected and would succeed on another server, not_found is failed and will fail again.",
       "outcome says what happened. A receipt status explains it and never overrides it.",
-      "A refusal that carries confirmToken is a question: send the same ref again with the token to go ahead. The token being there is the signal, whatever the reason says. A token is issued only when the same ref plus the token is the whole next request.",
+      "A refusal that carries confirmToken is a question: send the ref again with the token to go ahead, the ref that was refused or the one the refusal offers in its place. The token being there is the signal, whatever the reason says. A token is issued only when that ref plus the token is the whole next request. A token is good once, for a limited time, and only until the same target is asked about again. One the authority does not accept, whatever the cause, counts as absent: the answer is the question again with a new token, so a client that confirms with nobody watching stops when it is asked a second time.",
       "In a result, a receipt is present exactly when something was claimed. An error with phase failed carries no receipt and can follow a claim: a mutating op on a stack sent with stateVersion n claims sequence n + 1, so that is the sequence to look for in infra.status.",
-      "An ActionRef a server issued goes back verbatim: the object an action carried, with confirmToken added and nothing else touched. One that carries a seal is bad_params unless it comes back equal to what was issued, confirmToken apart. A server may seal any ref it issues, and seals every one that says something revision 1 of this contract does not define. A client may also write a ref for a target it names itself, and never from the parts of one it was issued: target and op are the whole of it, a mutating op on a stack also carries the stateVersion the client last read, and it has no seal.",
+      "An ActionRef a server issued goes back verbatim: the object an action carried, with confirmToken added and nothing else touched. A server seals every ref it issues, and one that carries a seal is bad_params unless it comes back equal to what was issued, confirmToken apart. A sealed ref is good on the connection it was issued on, and a server may take it for longer; one whose seal a server does not know is bad_params as well, and the remedy is to read again and take the ref offered then. A client may also write a ref for a target it names itself, and never from the parts of one it was issued: target and op are the whole of it, a mutating op on a stack also carries the stateVersion the client last read, and it has no seal. No later revision adds to a ref a property that narrows what the ref without it asks for: a narrower request is a new op or a new kind of target, which a server that lacks it turns away.",
       "A document printed by ae <verb> --json is a value of the definition x-agentic.documents names for that verb, with \"schema\": \"agentic/1\" added.",
-      "No name and no value in this contract starts with x-grease-, and none ever will. A server run with grease adds a property with such a name to every response object whose properties this contract lists (a map is left alone: its keys are data), and may add to a list of actions one that cannot be taken, whose id and effect kind are such values, so a client that is not tolerant fails at once. It seals the refs it issues, so one that comes back without its grease is bad_params, and it accepts grease inside a ref and nowhere else.",
+      "No name and no value in this contract starts with x-grease-, and none ever will. A server run with grease adds a property with such a name to every response object whose properties this contract lists (a map is left alone: its keys are data), and may add to a list of actions one that cannot be taken, whose id and effect kind are such values, so a client that is not tolerant fails at once. It seals the refs it issues over their grease, so one that comes back with the grease gone is bad_params. It remembers what it issued, so one that comes back with seal and grease both gone is bad_params too. It accepts grease inside a ref and nowhere else.",
       "A line without ok is not a response. A server writes one only on a connection whose client asked for it, by a means a later revision defines; a client that never asks never reads one.",
-      "A connection speaks agentic/1 unless the first request on it is a hello that names another schema the server speaks. A hello that names a schema the server does not speak is unsupported_schema and changes nothing. Every line a server writes on an agentic/1 connection carries \"schema\": \"agentic/1\".",
+      "A connection speaks agentic/1 unless the first request on it is a hello that names another schema the server speaks. A hello that names a schema the server does not speak is unsupported_schema and changes nothing. A hello after the first never changes what a connection speaks: one that names the schema it speaks, or none, is answered as the first was, and one that names any other is unsupported_schema. Every line a server writes on an agentic/1 connection carries \"schema\": \"agentic/1\".",
       "Every string a server writes is well-formed Unicode: no surrogate stands alone. A preview is never cut inside a surrogate pair, and a ...Units count is of the text as sent.",
-      "A result about a stack may carry actions: what the server offers to do next, each invoke effect with a ref the server issued. A client that goes on picks an action whose availability is ok and sends its ref back verbatim; one that starts from infra.status need never write a ref. No issued ref carries confirmToken: adding it is the confirmation, and that is the client's to do. A result without actions offers nothing and rules nothing out.",
-      "A refusal names the plan it is about in planHash, and its confirmToken is bound to that plan. When the plan itself was left out (dataOmitted), read it with infra_plan, naming targetRevision for a revert, and confirm only when the two hashes are equal."
+      "A result about a stack may carry actions: what the server offers to do next, each invoke effect with a ref the server issued. A client that goes on picks an action whose availability is ok and sends its ref back verbatim. While it takes only what infra.status and each result offer it writes no ref; for anything they do not offer, such as a revert to a revision of its own choosing, it writes one. No issued ref carries confirmToken: adding it is the confirmation, and that is the client's to do. A result without actions offers nothing and rules nothing out. An offer is about the stack as it stood: what infra.status offers after stale_state is a new offer, a revert in it may go to another revision than the one offered before, and it is shown again before it is sent.",
+      "A refusal about a plan names it in planHash, and its confirmToken is bound to that plan. A refusal whose plan was left out (dataOmitted) carries no confirmToken: a plan that was not shown is not confirmed, and no client confirms one it has not read. plan_drifted is never a question: it carries no token, and the plan it names is the plan as it is now.",
+      "Lines are UTF-8 with no byte order mark, and each ends with one line feed (0x0A). A carriage return before the line feed is white space and part of the line. A line that is empty, or holds only spaces, tabs and carriage returns, is skipped: it is not a request and gets no response. maxLineBytes and maxResponseBytes count the bytes of a line without its line feed, and a line of exactly the limit is within it."
     ],
     "methods": {
       "hello": {
@@ -221,18 +226,18 @@
     },
     "ConfirmToken": {
       "type": "string",
-      "description": "Issued by the authority with a refusal that asks for confirmation. Single use: presenting it spends it, whatever happens next. Bound to exactly the plan that was shown.",
+      "description": "Issued by the authority with a refusal that asks for confirmation. Single use: a client treats one it has sent as spent, whatever came back. Bound to what was shown: for a stack, to the plan.",
       "pattern": "^[A-Za-z0-9._~-]{16,1024}$",
       "x-agentic-brand": "ConfirmToken"
     },
     "SessionSelector": {
       "type": "string",
-      "description": "Names one session: a SessionUri without a fragment, a session id, or a prefix of an id. Tried in that order. A uri or a full id matches exactly; a prefix must match a single session, and one that matches several is not_found. A subagent's session is named by its uri and by nothing else. Never a path.",
+      "description": "Names one session: a SessionUri without a fragment, a session id, or a prefix of an id. Tried in that order. A session id is a SessionFact's nativeId. A uri or a full id matches exactly; a prefix must match a single session, and one that matches several is not_found, as is a full id that sessions of two harnesses share. A subagent's session is named by its uri and by nothing else. Never a path.",
       "pattern": "^(agent://[a-z][a-z0-9-]{0,31}/[A-Za-z0-9][A-Za-z0-9._-]{0,127}(/sub/[A-Za-z0-9][A-Za-z0-9._-]{0,127}){0,4}|[A-Za-z0-9][A-Za-z0-9._-]{0,127})$"
     },
     "CommandSelector": {
       "type": "string",
-      "description": "Names one command of the session the request names. Text that is all digits is a one-based index and nothing else: the command's place among the commands of that session itself, every branch included and its subagents' left out, in the order they were issued, so an index never moves. Text that starts with = is the id after it, exactly; that is how to name an id the server handed out. Any other text is an id, or else a prefix of an id that must match a single command, and one that matches several is not_found. An id is looked for among the session's own commands first, then among its subagents'.",
+      "description": "Names one command of the session the request names. Text made only of the ASCII digits 0 to 9 is a one-based index and nothing else, read as a decimal number whatever zeros lead it: the command's place among the commands of that session itself, every branch included and its subagents' left out, in the order they were issued. An index holds for as long as the transcript only grows; 0 and an index past the end are not_found. Text that starts with = is the id after it, exactly; that is how to name an id the server handed out. Any other text is an id, or else a prefix of an id. An id is looked for among the session's own commands, then among those of its subagents at any depth. A prefix is looked for only when no id matched, in the same two places in the same order. The first place where anything matches decides: one match is the command, and more than one is not_found.",
       "minLength": 1,
       "maxLength": 1024
     },
@@ -254,7 +259,7 @@
     },
     "BlobHandle": {
       "type": "object",
-      "description": "Stands for content the server holds, such as a command's full output. It never carries a path or an offset. It is read with output: session is sessionUri, command is = followed by itemId, and stream is part. A part that output has no stream for cannot be read with it.",
+      "description": "Stands for content the server holds, such as a command's full output. It never carries a path or an offset. sessionUri has no fragment, and itemId is the id of the command the content belongs to. It is read with output: session is sessionUri, command is = followed by itemId, and stream is part. A part that output has no stream for cannot be read with it.",
       "properties": {
         "sessionUri": {
           "$ref": "#/$defs/SessionUri"
@@ -291,7 +296,7 @@
     },
     "LineageRoot": {
       "type": "object",
-      "description": "A session nothing else started.",
+      "description": "A session the server knows no origin for: nothing else started it, or the harness does not say what did.",
       "properties": {
         "kind": {
           "type": "string",
@@ -755,7 +760,8 @@
       "description": "One shell command an agent ran, flattened for a row or a detail card.",
       "properties": {
         "id": {
-          "type": "string"
+          "type": "string",
+          "description": "Unique among the commands of its session (sessionUri) and no further: a subagent may have run a command with the same id."
         },
         "turnId": {
           "type": "string"
@@ -835,7 +841,7 @@
             "unresolved"
           ],
           "x-agentic-unknown": "unresolved",
-          "description": "state as one word, for a badge: the phase, except that a settled command shows its outcome, or background when it ran in the background."
+          "description": "state as one word, for a badge: the phase, except that a settled command shows its outcome, and one that went to the background shows background unless its outcome is a failure, a denial or an interruption."
         },
         "exitCode": {
           "type": ["integer", "null"],
@@ -905,11 +911,13 @@
         },
         "shownUnits": {
           "type": "integer",
+          "description": "Length of preview.",
           "minimum": 0,
           "maximum": 9007199254740991
         },
         "totalUnits": {
           "type": ["integer", "null"],
+          "description": "Length of the whole output. null when it is not known.",
           "minimum": 0,
           "maximum": 9007199254740991
         },
@@ -1010,16 +1018,20 @@
       "description": "What running an action can do. Computed by the server from the effect; a client never supplies it.",
       "properties": {
         "readOnly": {
-          "type": "boolean"
+          "type": "boolean",
+          "description": "Running it changes nothing a person would call state."
         },
         "destructive": {
-          "type": "boolean"
+          "type": "boolean",
+          "description": "Running it can remove or overwrite something."
         },
         "idempotent": {
-          "type": "boolean"
+          "type": "boolean",
+          "description": "Running it twice leaves things as running it once does. For display: nothing checks it."
         },
         "requiresConfirmation": {
-          "type": "boolean"
+          "type": "boolean",
+          "description": "The authority answers the first request with a question and runs the op only when the ref comes back with the token. For display, so a surface may ask a person first as well: the authority asks whatever this says."
         },
         "sideEffect": {
           "type": "string",
@@ -1150,7 +1162,7 @@
     },
     "OpInfraRevert": {
       "type": "object",
-      "description": "Converge a stack to the spec of an earlier revision. Sent without a confirmToken it plans that spec and is refused needs_confirmation with the plan and a token, leaving the working spec as it was. The same ref with the token puts that spec in the working tree and applies the plan that was shown; if the plan has changed since, the new one is shown and nothing runs.",
+      "description": "Converge a stack to the spec of an earlier revision. Sent without a confirmToken it plans that spec and is refused needs_confirmation with the plan and a token, leaving the working spec as it was. Sent again with the token it makes that spec the working spec and applies the plan that was shown; if the plan has changed since, the new one is shown with a new token and nothing runs.",
       "properties": {
         "op": {
           "type": "string",
@@ -1394,10 +1406,12 @@
           "$ref": "#/$defs/BlobHandle"
         },
         "complete": {
-          "type": "boolean"
+          "type": "boolean",
+          "description": "inline is the whole text."
         },
         "rawAvailable": {
-          "type": "boolean"
+          "type": "boolean",
+          "description": "The same text with terminal escape sequences kept can be read: with output and raw true, naming what fullHandle names. false when there is no fullHandle."
         }
       },
       "required": ["kind", "inline", "complete", "rawAvailable"]
@@ -1457,7 +1471,7 @@
         },
         "spokenText": {
           "type": "string",
-          "description": "A form safe to speak or send off the machine: secrets are redacted."
+          "description": "A form meant to be spoken or sent off the machine. What looks like a secret is redacted, by pattern and at best effort: it is not a promise that none is left."
         }
       },
       "required": ["kind", "title", "text"]
@@ -1630,7 +1644,7 @@
         },
         "provider": {
           "type": "string",
-          "description": "The name the provider is registered under. terraform and opentofu are the ones ae ships; an embedder registers others under names of its own."
+          "description": "The name the provider is registered under on this server. For display: nothing branches on it."
         },
         "stack": {
           "$ref": "#/$defs/StackId"
@@ -1659,7 +1673,7 @@
         },
         "reversible": {
           "type": "boolean",
-          "description": "A prior revision exists and nothing is deleted or replaced. It says nothing about data a deleted resource held."
+          "description": "There is an earlier revision to go back to, and the plan deletes and replaces nothing. It says nothing about data a deleted resource held."
         },
         "irreversible": {
           "type": "array",
@@ -1805,11 +1819,11 @@
         },
         "dataOmitted": {
           "type": "boolean",
-          "description": "The server left data out to fit its response limit. Read it again with a plan."
+          "description": "The server left data out to fit its response limit."
         },
         "actions": {
           "type": "array",
-          "description": "What this server offers next for the same stack. After a plan or a drift check that found changes, applying exactly that plan is among them.",
+          "description": "What this server offers next for the same stack. After a plan or a drift check that found changes, the op that carries out exactly that plan is among them: an apply, or for a plan of an earlier revision's spec the revert to it.",
           "items": {
             "$ref": "#/$defs/ActionDescriptor"
           }
@@ -1833,7 +1847,7 @@
         },
         "confirmToken": {
           "$ref": "#/$defs/ConfirmToken",
-          "description": "Present exactly when the refusal is a question: send the same ref again with this token to go ahead."
+          "description": "Present exactly when the refusal is a question: send the ref again with this token to go ahead."
         },
         "planHash": {
           "$ref": "#/$defs/PlanHash",
@@ -1844,11 +1858,12 @@
           "description": "The plan to review, with needs_confirmation and plan_drifted."
         },
         "dataOmitted": {
-          "type": "boolean"
+          "type": "boolean",
+          "description": "The server left data out to fit its response limit. A refusal that says so carries no confirmToken."
         },
         "actions": {
           "type": "array",
-          "description": "What this server offers next for the same stack. When the refusal shows a plan, the apply or revert here names that plan: its ref is the one to send back, with confirmToken added when the refusal carries one.",
+          "description": "What this server offers next for the same stack. When the refusal shows a plan, the apply or revert here is of that plan. When the refusal carries a confirmToken, the token goes on this ref or on the one that was refused.",
           "items": {
             "$ref": "#/$defs/ActionDescriptor"
           }
@@ -1903,7 +1918,7 @@
         },
         "provider": {
           "type": "string",
-          "description": "The name the provider is registered under. terraform and opentofu are the ones ae ships; an embedder registers others under names of its own."
+          "description": "The name the provider is registered under on this server. For display: nothing branches on it."
         },
         "specRoot": {
           "type": "string",
@@ -1919,7 +1934,7 @@
     },
     "HeadStatus": {
       "type": "string",
-      "description": "The state of a stack's latest ledger sequence. in_doubt: its writer is gone and left no outcome, so live state is the only truth.",
+      "description": "The state of a stack's latest ledger sequence. in_progress: its writer is still at work. in_doubt: its writer is gone and left no outcome, so live state is the only truth; the next mutating request that reaches the stack records it as unknown, whatever becomes of that request. unknown: it ended with no outcome recorded, and what it changed is not known.",
       "x-agentic-known": ["none", "applied", "failed", "unknown", "in_progress", "in_doubt"],
       "x-agentic-unknown": "in_doubt"
     },
@@ -1942,6 +1957,7 @@
         },
         "status": {
           "type": "string",
+          "description": "How this sequence stands, in the words of HeadStatus. Only the latest can be in_progress or in_doubt.",
           "x-agentic-known": ["applied", "failed", "unknown", "in_progress", "in_doubt"],
           "x-agentic-unknown": "in_doubt"
         },
@@ -1967,6 +1983,7 @@
         },
         "changes": {
           "type": "array",
+          "description": "What the sequence set out to change. Absent when the server left it out to fit its response limit; summary counts it all the same.",
           "items": {
             "$ref": "#/$defs/InfraPlanChange"
           }
@@ -1980,10 +1997,10 @@
         },
         "surface": {
           "type": "string",
-          "description": "Which surface asked. cli and serve-stdio are ae's own; an embedder names itself."
+          "description": "Which surface asked, by the name the surface gives itself. For display: nothing branches on it."
         }
       },
-      "required": ["seq", "op", "planHash", "status", "startedAtMs", "summary", "changes"]
+      "required": ["seq", "op", "planHash", "status", "startedAtMs", "summary"]
     },
     "InfraStackStatus": {
       "type": "object",
@@ -2003,7 +2020,7 @@
         },
         "revisions": {
           "type": "array",
-          "description": "Oldest first.",
+          "description": "The most recent sequences, oldest first. A server may leave out older ones to fit its response limit, and never the latest: when the seq of the first one here is above 1, there are older ones that are not here.",
           "items": {
             "$ref": "#/$defs/InfraRevision"
           }
@@ -2053,13 +2070,13 @@
         },
         "limit": {
           "type": "integer",
-          "description": "Keep the last this many.",
+          "description": "Keep the last this many of the commands the other params leave.",
           "minimum": 1,
           "maximum": 100000
         },
         "subagents": {
           "type": "boolean",
-          "description": "Include commands run by the session's subagents, after its own."
+          "description": "Include commands run by the session's subagents at any depth, after its own."
         },
         "failed": {
           "type": "boolean",
@@ -2271,7 +2288,7 @@
     },
     "CommandsResult": {
       "type": "object",
-      "description": "A session and its commands, oldest first. With subagents, each subagent's commands follow the session's own, oldest first.",
+      "description": "A session and its commands, oldest first. With subagents, the commands of each subagent follow the session's own: one subagent's together and oldest first, the subagents in the order they started.",
       "properties": {
         "session": {
           "$ref": "#/$defs/SessionFact"
@@ -2421,7 +2438,7 @@
         },
         "actions": {
           "type": "array",
-          "description": "What this server offers to do about the stack as it stands: plan it, check it for drift, and revert it to the last revision that applied before the one it is on, when there is one. An apply is offered with the plan it applies, so never here.",
+          "description": "What this server offers to do about the stack as it stands. An apply is offered with the plan it applies, in the result that shows that plan, and not here.",
           "items": {
             "$ref": "#/$defs/ActionDescriptor"
           }
@@ -2431,7 +2448,7 @@
     },
     "InfraInitResult": {
       "type": "object",
-      "description": "The stack that was registered. Printed by ae infra init --json; not a wire method, because binding a stack to a directory is not something a request may do.",
+      "description": "The stack that was registered. Printed by ae infra init --json.",
       "properties": {
         "stack": {
           "$ref": "#/$defs/InfraStackRecord"

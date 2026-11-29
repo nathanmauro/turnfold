@@ -59,6 +59,21 @@ const RULED_KEYS = new Set([
   'x-agentic-stability',
 ]);
 
+/** Root keys compared elsewhere: the definitions one by one, x-agentic table by table. */
+const ROOT_RULED_KEYS = new Set(['$defs', '$id', 'x-agentic']);
+
+/** The parts of x-agentic with a rule of their own in `compatIssues`. */
+const X_AGENTIC_RULED_KEYS = new Set([
+  'schema',
+  'revision',
+  'methods',
+  'documents',
+  'ops',
+  'roots',
+  'profile',
+  'rules',
+]);
+
 function isNode(value: unknown): value is SchemaNode {
   return jsonTypeOf(value) === 'object';
 }
@@ -73,13 +88,20 @@ function canonical(value: unknown): unknown {
     return value;
   }
 
-  const sorted: Record<string, unknown> = {};
+  // No prototype: assigning a key named __proto__ to a plain object sets its prototype and
+  // the key is gone, so a row that gained one would compare equal to the row without it.
+  const sorted = Object.create(null) as Record<string, unknown>;
 
   for (const key of Object.keys(value).sort()) {
     sorted[key] = canonical(value[key]);
   }
 
   return sorted;
+}
+
+/** A node's own value for a key: `node['__proto__']` would answer with the prototype. */
+function own(node: SchemaNode, key: string): unknown {
+  return Object.hasOwn(node, key) ? node[key] : undefined;
 }
 
 function same(left: unknown, right: unknown): boolean {
@@ -111,8 +133,8 @@ class Comparison {
     const keys = new Set([...Object.keys(frozen), ...Object.keys(current)]);
 
     for (const key of keys) {
-      if (!RULED_KEYS.has(key) && !same(frozen[key], current[key])) {
-        const was = key in frozen ? JSON.stringify(frozen[key]) : 'absent';
+      if (!RULED_KEYS.has(key) && !same(own(frozen, key), own(current, key))) {
+        const was = Object.hasOwn(frozen, key) ? JSON.stringify(frozen[key]) : 'absent';
 
         this.add(`${path}/${key}`, `is frozen: it was ${was}`);
       }
@@ -291,6 +313,21 @@ class Comparison {
     }
   }
 
+  /** Every key outside `ruled` must say exactly what it said, and none may appear. */
+  rest(frozen: SchemaNode, current: SchemaNode, ruled: ReadonlySet<string>, path: string): void {
+    const keys = new Set([...Object.keys(frozen), ...Object.keys(current)]);
+
+    for (const key of keys) {
+      if (ruled.has(key) || same(own(frozen, key), own(current, key))) {
+        continue;
+      }
+
+      const was = Object.hasOwn(frozen, key) ? JSON.stringify(frozen[key]) : 'absent';
+
+      this.add(`${path}/${key}`, `is frozen: it was ${was}`);
+    }
+  }
+
   /**
    * A table of `x-agentic`: rows may be added, and no row may change. A row that says
    * `"stability": "experimental"` was never promised: it stays, and may say anything.
@@ -323,6 +360,11 @@ export function compatIssues(frozen: ContractSchema, current: ContractSchema): C
     comparison.add('/$id', 'is frozen: another id is another contract');
   }
 
+  // The file's own title and description are promises like any other, and a key this gate
+  // has no rule for is a change, at the root as inside a definition.
+  comparison.rest(frozen, current, ROOT_RULED_KEYS, '');
+  comparison.rest(was, now, X_AGENTIC_RULED_KEYS, '/x-agentic');
+
   // One revision is one file. Any difference changes the digest a client may have pinned,
   // the order of two keys included, so it needs a number of its own.
   const wasRevision = was['revision'];
@@ -344,14 +386,19 @@ export function compatIssues(frozen: ContractSchema, current: ContractSchema): C
     comparison.table(was[name], now[name], `/x-agentic/${name}`);
   }
 
-  // The rules are prose, and they are promises: one may be added, none taken back.
+  // The rules are prose, and they are promises: one may be added at the end, none taken
+  // back, and none moved. A rule is cited by its place, so its place is frozen with it.
   for (const name of ['profile', 'rules']) {
-    const kept = new Set<unknown>(Array.isArray(now[name]) ? now[name] : []);
+    const kept: unknown[] = Array.isArray(now[name]) ? now[name] : [];
 
     for (const [index, line] of (Array.isArray(was[name]) ? was[name] : []).entries()) {
-      if (!kept.has(line)) {
-        comparison.add(`/x-agentic/${name}/${index}`, 'was removed or reworded');
+      if (kept[index] === line) {
+        continue;
       }
+
+      const verdict = kept.includes(line) ? 'was moved' : 'was removed or reworded';
+
+      comparison.add(`/x-agentic/${name}/${index}`, verdict);
     }
   }
 

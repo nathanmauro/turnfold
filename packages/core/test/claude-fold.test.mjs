@@ -419,3 +419,17 @@ test('title precedence respects custom-title > agent-name > ai-title > first_pro
   assert.equal(mat.session.title.source, 'custom');
   assert.equal(mat.session.title.text, 'Custom User Title');
 });
+
+test('a badge never hides a failure: background is said only of an outcome that is not one', async () => {
+  const { stateLabelOf } = await import('../dist/index.js');
+  const settled = { phase: 'settled', exitCode: null, exitEvidence: 'none' };
+
+  assert.equal(stateLabelOf({ ...settled, outcome: 'ok', background: true }), 'background');
+  assert.equal(stateLabelOf({ ...settled, outcome: 'ok', background: false }), 'ok');
+
+  for (const outcome of ['failed', 'denied', 'interrupted']) {
+    assert.equal(stateLabelOf({ ...settled, outcome, background: true }), outcome);
+  }
+
+  assert.equal(stateLabelOf({ phase: 'running' }), 'running');
+});

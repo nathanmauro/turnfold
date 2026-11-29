@@ -246,7 +246,8 @@ function grammarDescription(parsed: ParsedShellCommand): string {
 
 export function stateLabelOf(phase: CommandPhase): CommandStateLabel {
   if (phase.phase === 'settled') {
-    return phase.background ? 'background' : phase.outcome;
+    // A badge must never hide a failure: background is said only of an outcome that is not one.
+    return phase.background && phase.outcome === 'ok' ? 'background' : phase.outcome;
   }
 
   return phase.phase;
