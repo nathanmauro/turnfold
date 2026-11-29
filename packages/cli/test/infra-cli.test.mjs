@@ -101,6 +101,16 @@ test('ae infra walks plan -> confirm -> apply -> drift -> revert by following it
   assert.equal(applied2.code, 0);
   assert.deepEqual(readLive(liveDir), { 'a.txt': '2', 'b.txt': 'x' });
 
+  // What going back would do can be read first, without asking for it: a plan of the spec
+  // revision 1 recorded. It changes nothing, and what follows it is the revert itself.
+  const preview = await ae('plan', 'demo', '--revision', '1');
+
+  assert.equal(preview.code, 0);
+  assert.match(preview.out, /Plan for demo \(fake\) at state 2, of the spec of revision 1:/);
+  assert.match(preview.out, /- file\.b\.txt {2}delete/);
+  assert.deepEqual(nextCommand(preview.out, 'Next'), nextCommand(applied2.out, 'Undo'));
+  assert.deepEqual(readLive(liveDir), { 'a.txt': '2', 'b.txt': 'x' });
+
   const revertAsked = await ae(...nextCommand(applied2.out, 'Undo'));
 
   assert.equal(revertAsked.code, 3);

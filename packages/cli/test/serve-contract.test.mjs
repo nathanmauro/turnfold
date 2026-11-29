@@ -1,15 +1,17 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { PassThrough } from 'node:stream';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { checkContract, readContract, stripGrease } from '../../core/dist/contract/index.js';
 import { resolveInfraActions } from '../../core/dist/index.js';
 import { createAuthority, sealActions } from '../../node/dist/index.js';
 import { fakeProvider, readLive, writeSpec } from '../../node/test/helpers/fake-provider.mjs';
-import { serve } from '../dist/cli.js';
+import { runCli, serve } from '../dist/cli.js';
 import { createFixtureRoot } from './helpers/fixture-root.mjs';
 import { AE_BIN, inProcess, makeRef } from './helpers/serve-client.mjs';
 
@@ -422,4 +424,251 @@ test('a read-only server shows what it will not run, and says so before being as
   assert.equal(refused.error.code, 'not_permitted');
   assert.equal(refused.error.phase, 'rejected');
   assert.equal(world.executed, before);
+});
+
+test('an issued ref comes back as it was issued, or it is not a request', async (t) => {
+  const world = await makeWorld(t);
+  const client = inProcess(serve, { authority: world.authority, allow: ['infra_apply'] });
+
+  const status = await client.call('infra.status', { stack: 'demo' });
+  const planRef = status.actions[0].effect.ref;
+  const planned = await client.execute(planRef);
+  const ref = planned.actions.find((action) => action.id === 'infraApply').effect.ref;
+  const { seal, ...unsealed } = ref;
+  const { argsHash: _argsHash, ...withoutTag } = ref;
+  const { actionId: _actionId, ...withoutId } = ref;
+
+  assert.match(seal, /^ae1:[0-9a-f]{64}$/);
+
+  const changed = [
+    ['an older state', { ...ref, stateVersion: 7 }],
+    ['another plan', { ...ref, op: { ...ref.op, planHash: `hmac-sha256:${'0'.repeat(64)}` } }],
+    ['another op', { ...ref, op: planRef.op }],
+    ['another stack', { ...ref, target: { kind: 'stack', stack: 'other' } }],
+    ['a display tag left out', withoutTag],
+    ['an action id left out', withoutId],
+    ['a property added', { ...ref, force: true }],
+    ['the seal of another ref', { ...ref, seal: planRef.seal }],
+  ];
+
+  const before = world.executed;
+
+  for (const [what, sent] of changed) {
+    const { error } = await client.send('execute', { ref: sent });
+
+    assert.deepEqual([error?.code, error?.phase], ['bad_params', 'rejected'], what);
+    assert.match(error.message, /^\/params\/ref is not the ref that was issued/, what);
+  }
+
+  // A seal is the server's to write: one in another form was never issued by it.
+  for (const made of ['v9:abcdefabcdefabcdef', 'sealed-by-a-client!', 7, null]) {
+    const { error } = await client.send('execute', { ref: { ...unsealed, seal: made } });
+
+    assert.equal(error.code, 'bad_params', String(made));
+    assert.match(error.message, /^\/params\/ref carries a seal this server could not have made/);
+  }
+
+  assert.equal(world.executed, before);
+  assert.deepEqual(world.ledgerFiles(), []);
+
+  // Equal means equal as a JSON value: key order and the spelling of a number are not it.
+  const reordered = Object.fromEntries(Object.entries(ref).reverse());
+  const respelled = JSON.stringify(ref).replace('"stateVersion":0', '"stateVersion":0.0e0');
+
+  assert.notEqual(respelled, JSON.stringify(ref));
+  assert.equal((await client.execute(reordered)).reason, 'needs_confirmation');
+
+  client.raw(`{"id":"respelled","method":"execute","params":{"ref":${respelled}}}\n`);
+
+  const asked = (await client.responseFor('respelled')).result;
+
+  assert.equal(asked.reason, 'needs_confirmation');
+
+  // The one thing a client adds is the token, and the seal does not cover it.
+  const applied = await client.execute({ ...ref, confirmToken: asked.confirmToken });
+
+  assert.equal(applied.outcome, 'done');
+  assert.equal(applied.receipt.status, 'applied');
+
+  // A seal is not authority. A ref without one is a ref the client wrote, and it goes
+  // through every gate like any other: this one names a state the stack has left.
+  assert.equal((await client.execute(unsealed)).reason, 'stale_state');
+});
+
+/** Every string in a JSON value, keys included. */
+function stringsIn(value) {
+  if (typeof value === 'string') {
+    return [value];
+  }
+
+  if (Array.isArray(value)) {
+    return value.flatMap(stringsIn);
+  }
+
+  if (value === null || typeof value !== 'object') {
+    return [];
+  }
+
+  return Object.entries(value).flatMap(([key, entry]) => [key, ...stringsIn(entry)]);
+}
+
+/** A server whose lines are read as they are: a greased line is not in the strict schema. */
+function rawServer(options) {
+  const input = new PassThrough();
+  const output = new PassThrough();
+  const waiting = [];
+  let rest = '';
+
+  output.setEncoding('utf8');
+
+  output.on('data', (chunk) => {
+    rest += chunk;
+
+    for (let at = rest.indexOf('\n'); at >= 0; at = rest.indexOf('\n')) {
+      waiting.shift()?.(JSON.parse(rest.slice(0, at)));
+      rest = rest.slice(at + 1);
+    }
+  });
+
+  serve({ input, output, ...options });
+
+  let nextId = 1;
+
+  /** Sends one request and gives back the line that answers it. One at a time. */
+  return (method, params) =>
+    new Promise((resolve) => {
+      waiting.push(resolve);
+      input.write(`${JSON.stringify({ id: nextId++, method, params })}\n`);
+    });
+}
+
+test('a greased server seals over its grease: a ref a client decoded and re-encoded is refused', async (t) => {
+  const world = await makeWorld(t);
+  const ask = rawServer({ authority: world.authority, grease: 7 });
+
+  const status = await ask('infra.status', { stack: 'demo' });
+  const ref = status.result.actions[0].effect.ref;
+
+  assert.notDeepEqual(stripGrease(ref), ref);
+  assert.match(ref.seal, /^ae1:/);
+
+  // A client that decodes a ref into the fields it knows sends back less than it was given.
+  // What is left is a well-formed ref, which is why only a seal can tell.
+  const decoded = readContract('ActionRef', ref, { forDisplay: true });
+
+  assert.deepEqual(checkContract('ActionRef', decoded, { strict: true }), []);
+
+  for (const stripped of [decoded, stripGrease(ref)]) {
+    const { error } = await ask('execute', { ref: stripped });
+
+    assert.deepEqual([error?.code, error?.phase], ['bad_params', 'rejected']);
+    assert.match(error.message, /^\/params\/ref is not the ref that was issued/);
+  }
+
+  assert.equal(world.executed, 0);
+
+  // The ref as it came, grease and all, is the request.
+  const planned = await ask('execute', { ref });
+
+  assert.equal(planned.ok, true);
+  assert.equal(planned.result.outcome, 'done');
+  assert.equal(world.executed, 1);
+});
+
+/** A config root whose one session ran a command with half a surrogate pair in it. */
+function loneSurrogateRoot(t) {
+  const root = mkdtempSync(join(tmpdir(), 'agentic-surrogate-'));
+  const projDir = join(root, 'projects', '-Users-dev-app');
+  const sid = 'sess-surrogate-001';
+  const lone = '\ud83d';
+
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const record = (uuid, parentUuid, type, content, second) => ({
+    type,
+    uuid,
+    parentUuid,
+    isSidechain: false,
+    sessionId: sid,
+    cwd: '/Users/dev/app',
+    timestamp: `2026-11-25T12:00:0${second}.000Z`,
+    message: { role: type, content },
+  });
+
+  const lines = [
+    record('u1', null, 'user', `Say ${lone}`, 0),
+    record(
+      'a1',
+      'u1',
+      'assistant',
+      [
+        {
+          type: 'tool_use',
+          id: 'toolu_cut',
+          name: 'Bash',
+          input: { command: `echo "rocket ${lone}"`, description: `Cut ${lone} short` },
+        },
+      ],
+      1
+    ),
+    record(
+      'tr1',
+      'a1',
+      'user',
+      [
+        {
+          type: 'tool_result',
+          tool_use_id: 'toolu_cut',
+          content: `rocket ${lone}`,
+          is_error: false,
+        },
+      ],
+      2
+    ),
+  ];
+
+  mkdirSync(projDir, { recursive: true });
+
+  // JSON.stringify writes the lone half as an escape, which is how a harness's file has one.
+  const text = `${lines.map((line) => JSON.stringify(line)).join('\n')}\n`;
+
+  assert.match(text, /\\ud83d/);
+  writeFileSync(join(projDir, `${sid}.jsonl`), text, 'utf8');
+
+  return { root, sid };
+}
+
+test('every string on the wire is well-formed Unicode, whatever the transcript holds', async (t) => {
+  const { root, sid } = loneSurrogateRoot(t);
+  const client = inProcess(serve, { roots: [root] });
+
+  const results = [
+    await client.call('sessions', {}),
+    await client.call('commands', { session: sid }),
+    await client.call('explain', { session: sid, command: '1' }),
+    await client.call('output', { session: sid, command: '1' }),
+    await client.call('output', { session: sid, command: '1', raw: true }),
+  ];
+
+  for (const result of results) {
+    for (const text of stringsIn(result)) {
+      assert.equal(text.isWellFormed(), true, JSON.stringify(text));
+    }
+  }
+
+  // The lone half is replaced, one unit for one unit, so a count is of the text as sent.
+  const [, commands, , output] = results;
+
+  assert.equal(commands.commands[0].command.command, 'echo "rocket �"');
+  assert.equal(output.text, 'rocket �');
+  assert.equal(output.units, output.text.length);
+
+  // The documents ae prints are held to the same rule.
+  let printed = '';
+
+  const io = { stdout: (chunk) => (printed += chunk), stderr: () => undefined, roots: [root] };
+
+  assert.equal(runCli(['commands', sid, '--json'], io), 0);
+  assert.equal(printed.includes('\\ud83d'), false);
+  assert.equal(JSON.parse(printed).commands[0].command.command, 'echo "rocket �"');
 });

@@ -23,6 +23,7 @@ import {
   SCHEMA_VERSION,
   WIRE_METHODS,
   describeCommand,
+  encodeWireJson,
   makeSessionUri,
   makeSlotUri,
   projectOutput,
@@ -264,6 +265,27 @@ test('the linter turns away each construct the profile rules out', () => {
         defs.WireLimits.properties['x-grease-0001'] = { type: 'boolean' };
       },
       /no name in the contract starts with x-grease-/,
+    ],
+    [
+      'a value that belongs to grease, in an open enum',
+      (defs) => {
+        defs.Harness['x-agentic-known'] = [...defs.Harness['x-agentic-known'], 'x-grease-cli'];
+      },
+      /no value in the contract starts with x-grease-/,
+    ],
+    [
+      'a value that belongs to grease, pinned by a const',
+      (defs) => {
+        defs.OpInfraDrift.properties.op.const = 'x-grease-drift';
+      },
+      /no value in the contract starts with x-grease-/,
+    ],
+    [
+      'a stability mark on a property, where it could never be dropped',
+      (defs) => {
+        defs.ExecuteDone.properties.dataOmitted['x-agentic-stability'] = 'experimental';
+      },
+      /dataOmitted\/x-agentic-stability sits on a definition and nowhere else/,
     ],
     [
       'a required name that is not a property',
@@ -532,4 +554,41 @@ test('the validator counts what other languages count', () => {
     checkContract('SessionsParams', { a: 1, b: 2, c: 3 }, { strict: true, maxIssues: 2 }).length,
     2
   );
+});
+
+test('wire JSON is well-formed Unicode: a lone surrogate becomes U+FFFD, a pair is kept', () => {
+  const lone = '\ud83d';
+  const pair = '🚀';
+
+  const value = {
+    cut: `rocket ${lone}`,
+    low: `\ude80 first`,
+    whole: `rocket ${pair}`,
+    [`key ${lone}`]: [lone, pair, `${lone}${lone}${pair}`],
+
+    // Text that only looks like an escape is text, and stays as it is.
+    spelled: '\\ud83d and \\\\ud83d',
+  };
+
+  const text = encodeWireJson(value);
+  const read = JSON.parse(text);
+
+  assert.equal(/\\ud[89a-f]/i.test(text.replaceAll('\\\\', '')), false);
+
+  assert.deepEqual(read, {
+    cut: 'rocket �',
+    low: '� first',
+    whole: `rocket ${pair}`,
+    'key �': ['�', pair, `��${pair}`],
+    spelled: '\\ud83d and \\\\ud83d',
+  });
+
+  // One unit for one unit: a count made before encoding is a count of the text as sent.
+  assert.equal(read.cut.length, value.cut.length);
+
+  // A value with nothing to mend is exactly what JSON.stringify writes, indented or not.
+  const plain = { a: [1, 'two', null], b: { c: pair } };
+
+  assert.equal(encodeWireJson(plain), JSON.stringify(plain));
+  assert.equal(encodeWireJson(plain, 2), JSON.stringify(plain, null, 2));
 });

@@ -42,13 +42,22 @@ export const INFRA_EXIT = {
   notInSync: 5,
 } as const;
 
-const VALUE_FLAGS = new Set(['stack', 'provider', 'spec', 'plan', 'at', 'to', 'confirm']);
+const VALUE_FLAGS = new Set([
+  'stack',
+  'provider',
+  'spec',
+  'plan',
+  'at',
+  'to',
+  'confirm',
+  'revision',
+]);
 
 export const INFRA_USAGE = [
   '  ae infra init --stack <id> --provider terraform|opentofu --spec <dir>',
-  '  ae infra plan <stack> [--json]',
+  '  ae infra plan <stack> [--revision <revision>] [--json]',
   '  ae infra apply <stack> --plan <planHash> --at <stateVersion> [--confirm <token>] [--json]',
-  '  ae infra revert <stack> --to <revision> --at <stateVersion> [--plan <planHash> --confirm <token>] [--json]',
+  '  ae infra revert <stack> --to <revision> --at <stateVersion> [--confirm <token>] [--json]',
   '  ae infra drift <stack> [--json]',
   '  ae infra log <stack> [--json]',
 ];
@@ -323,7 +332,19 @@ export async function runInfraCli(
     }
 
     if (verb === 'plan') {
-      const ref = makeRef('infraPlan', stack, { op: 'infra_plan' }, 0);
+      // --revision plans the spec an earlier revision recorded: what a revert to it would do.
+      const revision = parseCount(values.get('revision'));
+
+      if (values.has('revision') && revision === undefined) {
+        return usage('plan --revision needs a revision number (listed by "ae infra log")');
+      }
+
+      const op: Op =
+        revision === undefined
+          ? { op: 'infra_plan' }
+          : { op: 'infra_plan', targetRevision: revision };
+
+      const ref = makeRef('infraPlan', stack, op, 0);
       const result = await execute(ref);
 
       if (result.outcome !== 'done') {
@@ -342,15 +363,24 @@ export async function runInfraCli(
         return INFRA_EXIT.ok;
       }
 
-      io.stdout(`Plan for ${plan.stack} (${plan.provider}) at state ${plan.stateVersion}:\n`);
+      const of = revision === undefined ? '' : `, of the spec of revision ${revision}`;
+
+      io.stdout(`Plan for ${plan.stack} (${plan.provider}) at state ${plan.stateVersion}${of}:\n`);
       io.stdout(`${planLines(plan).join('\n')}\n`);
 
-      if (plan.changes.length > 0) {
-        io.stdout(`planHash: ${plan.planHash}\n`);
-        io.stdout(
-          `Next: ae infra apply ${stack} --plan ${plan.planHash} --at ${plan.stateVersion}\n`
-        );
+      if (plan.changes.length === 0) {
+        return INFRA_EXIT.ok;
       }
+
+      io.stdout(`planHash: ${plan.planHash}\n`);
+
+      // A plan of an earlier spec is not in the working tree, so it is reached by a revert.
+      const next =
+        revision === undefined
+          ? `ae infra apply ${stack} --plan ${plan.planHash} --at ${plan.stateVersion}`
+          : `ae infra revert ${stack} --to ${revision} --at ${plan.stateVersion}`;
+
+      io.stdout(`Next: ${next}\n`);
 
       return INFRA_EXIT.ok;
     }
