@@ -18,6 +18,7 @@ import {
   SERVE_CHILD,
   makeRef,
   spawnServer,
+  track,
   wireClient,
 } from './helpers/serve-client.mjs';
 
@@ -73,6 +74,16 @@ async function makeWorld(t, timing = {}) {
   world.events = () => readEvents(world.metaDir).map((entry) => entry.event);
 
   return world;
+}
+
+function isRunning(pid) {
+  try {
+    process.kill(pid, 0);
+
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 async function until(check, what, timeoutMs = 8000) {
@@ -132,7 +143,7 @@ test('end of input: everything received runs, the server exits 0', async (t) => 
 
     server.end();
 
-    assert.equal((await planned.response).result.result.ok, true);
+    assert.equal((await planned.response).result.outcome, 'done');
     assert.equal((await server.exited).code, 0);
     assert.deepEqual(world.events(), ['plan-start', 'plan-end']);
   });
@@ -146,7 +157,7 @@ test('end of input: everything received runs, the server exits 0', async (t) => 
 
     // The input ended while the provider was mid-apply, with no outcome recorded yet.
     assert.deepEqual(world.ledgerFiles(), ['000001.intent.json']);
-    assert.equal((await applying.response).result.result.receipt.status, 'applied');
+    assert.equal((await applying.response).result.receipt.status, 'applied');
     assert.equal((await server.exited).code, 0);
     assert.equal(world.outcome().status, 'applied');
     assert.deepEqual(readLive(world.liveDir), { 'a.txt': '1' });
@@ -178,7 +189,7 @@ for (const [name, number] of Object.entries(SIGNALS)) {
       const response = await planned.response;
 
       assert.equal(response.ok, true);
-      assert.equal(response.result.result.reason, 'cancelled');
+      assert.equal(response.result.reason, 'cancelled');
       assert.equal((await server.exited).code, 128 + number);
       assert.deepEqual(world.events(), ['plan-start', 'plan-cancelled']);
       assert.deepEqual(world.ledgerFiles(), []);
@@ -191,7 +202,7 @@ for (const [name, number] of Object.entries(SIGNALS)) {
 
       server.child.kill(name);
 
-      assert.equal((await applying.response).result.result.receipt.status, 'applied');
+      assert.equal((await applying.response).result.receipt.status, 'applied');
       assert.equal((await server.exited).code, 128 + number);
       assert.equal(world.outcome().status, 'applied');
 
@@ -216,7 +227,7 @@ test('a second signal asks the provider to stop; the ledger says failed and inte
 
   server.child.kill('SIGTERM');
 
-  assert.equal((await applying.response).result.result.reason, 'apply_failed');
+  assert.equal((await applying.response).result.reason, 'apply_failed');
   assert.equal((await server.exited).code, 143);
   assert.equal(world.outcome().status, 'failed');
   assert.equal(world.outcome().interrupted, true);
@@ -254,11 +265,13 @@ test('a parent that stops reading: the write fails, the server exits 74, the led
 test('a killed parent whose pipes stay open: the server notices and exits 74', async (t) => {
   // A third process holds the server's input open and the test holds its output, so the
   // server sees neither end of input nor a failed write when its parent is killed.
-  const launch = async (t, world) => {
-    const parent = spawn(process.execPath, [SERVE_PARENT, 'serve', ...ALLOW], {
-      env: { ...process.env, ...world.env },
-      stdio: ['pipe', 'pipe', 'pipe'],
-    });
+  const launch = async (t, world, env = {}) => {
+    const parent = track(
+      spawn(process.execPath, [SERVE_PARENT, 'serve', ...ALLOW], {
+        env: { ...process.env, ...world.env, ...env },
+        stdio: ['pipe', 'pipe', 'pipe'],
+      })
+    );
 
     let stderr = '';
 
@@ -270,17 +283,24 @@ test('a killed parent whose pipes stay open: the server notices and exits 74', a
 
     await until(() => stderr.includes('\n'), 'the holder to start');
 
-    const { holderPid } = JSON.parse(stderr.split('\n')[0]);
+    const { holderPid, serverPid } = JSON.parse(stderr.split('\n')[0]);
 
     t.after(() => {
-      try {
-        process.kill(holderPid, 'SIGKILL');
-      } catch {
-        // Already gone.
+      for (const pid of [holderPid, serverPid]) {
+        try {
+          process.kill(pid, 'SIGKILL');
+        } catch {
+          // Already gone.
+        }
       }
     });
 
-    return { parent, client: wireClient(parent.stdin, parent.stdout), stderr: () => stderr };
+    return {
+      parent,
+      serverPid,
+      client: wireClient(parent.stdin, parent.stdout),
+      stderr: () => stderr,
+    };
   };
 
   const exitCode = async (world) => {
@@ -303,18 +323,21 @@ test('a killed parent whose pipes stay open: the server notices and exits 74', a
     assert.match(stderr(), /the parent process is gone/);
   });
 
-  await t.test('a plan in flight is cancelled; nothing is claimed for a caller that is gone', async (t) => {
-    const world = await makeWorld(t, { planDelayMs: 30_000 });
-    const { parent, client } = await launch(t, world);
+  await t.test(
+    'a plan in flight is cancelled; nothing is claimed for a caller that is gone',
+    async (t) => {
+      const world = await makeWorld(t, { planDelayMs: 30_000 });
+      const { parent, client } = await launch(t, world);
 
-    await startPlan(client, world);
+      await startPlan(client, world);
 
-    parent.kill('SIGKILL');
+      parent.kill('SIGKILL');
 
-    assert.equal(await exitCode(world), 74);
-    assert.deepEqual(world.events(), ['plan-start', 'plan-cancelled']);
-    assert.deepEqual(world.ledgerFiles(), []);
-  });
+      assert.equal(await exitCode(world), 74);
+      assert.deepEqual(world.events(), ['plan-start', 'plan-cancelled']);
+      assert.deepEqual(world.ledgerFiles(), []);
+    }
+  );
 
   await t.test('an apply in flight is finished and recorded', async (t) => {
     const world = await makeWorld(t, { applyDelayMs: 1500 });
@@ -328,6 +351,37 @@ test('a killed parent whose pipes stay open: the server notices and exits 74', a
     assert.equal(world.outcome().status, 'applied');
     assert.deepEqual(readLive(world.liveDir), { 'a.txt': '1' });
   });
+
+  // A supervisor that captured the server's stdout and stderr takes them with it. Every
+  // diagnostic the server writes from then on fails, and a failed diagnostic must not be
+  // what keeps it alive: it once reported the failure to the same dead pipe, for ever.
+  await t.test('with stdout and stderr dead too, it still exits, and promptly', async (t) => {
+    const world = await makeWorld(t);
+    const { parent, client, serverPid } = await launch(t, world, { SERVE_PARENT_PIPES: 'own' });
+
+    await client.call('hello');
+    parent.kill('SIGKILL');
+
+    assert.equal(await exitCode(world), 74);
+    await until(() => !isRunning(serverPid), 'the server process to be gone');
+  });
+
+  await t.test(
+    'with stdout and stderr dead too, an apply in flight is still recorded',
+    async (t) => {
+      const world = await makeWorld(t, { applyDelayMs: 1500 });
+      const { parent, client, serverPid } = await launch(t, world, { SERVE_PARENT_PIPES: 'own' });
+
+      await startApply(client, world);
+
+      parent.kill('SIGKILL');
+
+      assert.equal(await exitCode(world), 74);
+      assert.equal(world.outcome().status, 'applied');
+      assert.deepEqual(readLive(world.liveDir), { 'a.txt': '1' });
+      await until(() => !isRunning(serverPid), 'the server process to be gone');
+    }
+  );
 });
 
 test('the real ae binary: usage errors, a piped batch, and reads from a transcript root', async (t) => {
@@ -349,7 +403,12 @@ test('the real ae binary: usage errors, a piped batch, and reads from a transcri
   };
 
   // No transport is assumed, no op is allowed by a wildcard or a typo.
-  for (const args of [[], ['--allow', 'infra_apply'], ['--stdio', '--allow', '*'], ['--stdio', '--yes']]) {
+  for (const args of [
+    [],
+    ['--allow', 'infra_apply'],
+    ['--stdio', '--allow', '*'],
+    ['--stdio', '--yes'],
+  ]) {
     const bad = await run(args);
 
     assert.equal(bad.code, 2, args.join(' '));
@@ -377,11 +436,11 @@ test('the real ae binary: usage errors, a piped batch, and reads from a transcri
   );
   assert.deepEqual(batch.lines[0].result.allow, []);
   assert.equal(batch.lines[1].result.sessions[0].sessionId, sid);
-  assert.equal(batch.lines[2].result.commands[0].label, 'ls -la');
+  assert.equal(batch.lines[2].result.commands[0].command.label, 'ls -la');
   assert.equal(batch.lines[3].error.code, 'not_found');
 
   // The authority's refusal of an unregistered stack arrives as a result.
-  assert.equal(batch.lines[4].result.result.reason, 'unsupported');
+  assert.equal(batch.lines[4].result.reason, 'unsupported');
 
   const garbage = await run(['--stdio', '--root', root], 'GET / HTTP/1.1\n');
 

@@ -4,16 +4,29 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 /**
- * Carries `contract/agentic-1.schema.json` into the build, byte for byte, so `ae schema`
- * prints exactly the file that was reviewed and the server validates requests against it.
- * The JSON file is the source. Edit that, then run this (`pnpm build` does).
+ * Carries `contract/agentic-1.schema.json` into the build. The JSON file is the source. Edit
+ * that, then run this (`pnpm build` does).
  *
- *   node scripts/gen-contract.mjs           write the generated module
- *   node scripts/gen-contract.mjs --check   exit 1 if it is out of date
+ * Two modules come out of it:
+ *
+ * - `schema.gen.ts`: the file byte for byte, so `ae schema` prints exactly what was reviewed
+ *   and the server validates requests against it.
+ * - `types.gen.ts`: the same definitions as TypeScript types. `conformance.ts` compares them
+ *   with the types the code is written in, so the two cannot drift apart unnoticed.
+ *
+ *   node scripts/gen-contract.mjs           write the generated modules
+ *   node scripts/gen-contract.mjs --check   exit 1 if either is out of date
  */
 
 const SOURCE = new URL('../contract/agentic-1.schema.json', import.meta.url);
-const TARGET = new URL('../packages/core/src/contract/schema.gen.ts', import.meta.url);
+
+const TARGETS = {
+  schema: new URL('../packages/core/src/contract/schema.gen.ts', import.meta.url),
+  types: new URL('../packages/core/src/contract/types.gen.ts', import.meta.url),
+};
+
+const REF_PREFIX = '#/$defs/';
+const IDENTIFIER = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
 
 export function renderContractModule(schemaText) {
   // The text is embedded in a raw template literal, where only these two can end or open it.
@@ -39,32 +52,217 @@ export function renderContractModule(schemaText) {
   ].join('\n');
 }
 
+function literal(value) {
+  return typeof value === 'string' ? `'${value.replace(/[\\']/g, '\\$&')}'` : String(value);
+}
+
+/** A union on one line when it fits, one member per line when it does not. */
+function union(parts, indent) {
+  const members = [...new Set(parts)];
+  const inline = members.join(' | ');
+
+  if (members.length < 2 || indent.length + inline.length <= 72) {
+    return inline;
+  }
+
+  return members.map((member) => `\n${indent}  | ${member}`).join('');
+}
+
+/** A type that starts on its own line needs no space before it. */
+function spaced(type) {
+  return type.startsWith('\n') ? type : ` ${type}`;
+}
+
+/** A doc comment, wrapped to the column the repo keeps. */
+function docComment(text, indent) {
+  if (typeof text !== 'string' || text.length === 0) {
+    return [];
+  }
+
+  const width = 100 - indent.length - 3;
+  const lines = [];
+  let line = '';
+
+  for (const word of text.replace(/\*\//g, '* /').split(/\s+/)) {
+    if (line.length > 0 && line.length + 1 + word.length > width) {
+      lines.push(line);
+      line = word;
+    } else {
+      line = line.length > 0 ? `${line} ${word}` : word;
+    }
+  }
+
+  lines.push(line);
+
+  if (lines.length === 1 && indent.length + lines[0].length + 7 <= 100) {
+    return [`${indent}/** ${lines[0]} */`];
+  }
+
+  return [`${indent}/**`, ...lines.map((entry) => `${indent} * ${entry}`), `${indent} */`];
+}
+
+/**
+ * One schema node as a TypeScript type. The reading is the strict one: an open enum is its
+ * known values, because these types describe what this build writes, not everything a client
+ * must be ready to read.
+ */
+function typeOf(node, indent) {
+  if (typeof node.$ref === 'string') {
+    return node.$ref.slice(REF_PREFIX.length);
+  }
+
+  if (Array.isArray(node.oneOf)) {
+    return union(
+      node.oneOf.map((member) => typeOf(member, indent)),
+      indent
+    );
+  }
+
+  const [base, nullable] = Array.isArray(node.type) ? [node.type[0], true] : [node.type, false];
+  const rendered = baseTypeOf(node, base, indent);
+
+  return nullable ? `${rendered} | null` : rendered;
+}
+
+function baseTypeOf(node, base, indent) {
+  if ('const' in node) {
+    return literal(node.const);
+  }
+
+  if (Array.isArray(node.enum)) {
+    return union(node.enum.map(literal), indent);
+  }
+
+  switch (base) {
+    case 'string':
+      if (typeof node['x-agentic-brand'] === 'string') {
+        return `string & { readonly __brand: ${literal(node['x-agentic-brand'])} }`;
+      }
+
+      return Array.isArray(node['x-agentic-known'])
+        ? union(node['x-agentic-known'].map(literal), indent)
+        : 'string';
+
+    case 'integer':
+    case 'number':
+      return 'number';
+
+    case 'boolean':
+      return 'boolean';
+
+    case 'null':
+      return 'null';
+
+    case 'array': {
+      const items = node.items ? typeOf(node.items, `${indent}  `) : 'unknown';
+
+      if (items.startsWith('\n')) {
+        return `readonly (${items}\n${indent}  )[]`;
+      }
+
+      return /[ |&]/.test(items) ? `readonly (${items})[]` : `readonly ${items}[]`;
+    }
+
+    case 'object':
+      return objectTypeOf(node, indent);
+
+    default:
+      throw new Error(`The emitter does not know the type ${JSON.stringify(node.type)}`);
+  }
+}
+
+function objectTypeOf(node, indent) {
+  const additional = node.additionalProperties;
+  const open = typeof additional === 'object' && additional !== null;
+
+  if (!node.properties) {
+    const values = open ? typeOf(additional, indent) : 'unknown';
+
+    return `Readonly<Record<string, ${values}>>`;
+  }
+
+  if (open) {
+    throw new Error('The emitter does not mix named properties with a property schema');
+  }
+
+  const required = new Set(node.required ?? []);
+  const inner = `${indent}  `;
+  const lines = ['{'];
+
+  for (const [name, property] of Object.entries(node.properties)) {
+    const key = IDENTIFIER.test(name) ? name : literal(name);
+    const mark = required.has(name) ? '' : '?';
+
+    lines.push(...docComment(property.description, inner));
+    lines.push(`${inner}readonly ${key}${mark}:${spaced(typeOf(property, inner))};`);
+  }
+
+  lines.push(`${indent}}`);
+
+  return lines.join('\n');
+}
+
+export function renderContractTypes(schemaText) {
+  const schema = JSON.parse(schemaText);
+  const lines = [
+    '// Generated by scripts/gen-contract.mjs from contract/agentic-1.schema.json.',
+    '// Do not edit: change the schema file and run pnpm build.',
+    '//',
+    '// Each definition of the contract as a TypeScript type, in the strict reading: an open',
+    '// enum is its known values. These are what this build writes. A client reading a newer',
+    '// server follows the rules in the schema file (x-agentic.rules) for anything beyond them.',
+    '',
+  ];
+
+  for (const [name, node] of Object.entries(schema.$defs)) {
+    if (!IDENTIFIER.test(name)) {
+      throw new Error(`A definition name must be an identifier: ${name}`);
+    }
+
+    lines.push(...docComment(node.description, ''));
+    lines.push(`export type ${name} =${spaced(typeOf(node, ''))};`);
+    lines.push('');
+  }
+
+  return lines.join('\n');
+}
+
 function main(argv) {
-  const rendered = renderContractModule(readFileSync(SOURCE, 'utf8'));
+  const schemaText = readFileSync(SOURCE, 'utf8');
+
+  const rendered = {
+    schema: renderContractModule(schemaText),
+    types: renderContractTypes(schemaText),
+  };
 
   if (!argv.includes('--check')) {
-    writeFileSync(TARGET, rendered);
+    for (const [name, target] of Object.entries(TARGETS)) {
+      writeFileSync(target, rendered[name]);
+    }
 
     return 0;
   }
 
-  let current = '';
+  let stale = 0;
 
-  try {
-    current = readFileSync(TARGET, 'utf8');
-  } catch {
-    // A missing file is out of date like any other.
+  for (const [name, target] of Object.entries(TARGETS)) {
+    let current = '';
+
+    try {
+      current = readFileSync(target, 'utf8');
+    } catch {
+      // A missing file is out of date like any other.
+    }
+
+    if (current !== rendered[name]) {
+      const path = fileURLToPath(target).split('/packages/').pop();
+
+      process.stderr.write(`packages/${path} is out of date: run \`pnpm build\`\n`);
+      stale += 1;
+    }
   }
 
-  if (current === rendered) {
-    return 0;
-  }
-
-  process.stderr.write(
-    'packages/core/src/contract/schema.gen.ts is out of date: run `pnpm build`\n'
-  );
-
-  return 1;
+  return stale === 0 ? 0 : 1;
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

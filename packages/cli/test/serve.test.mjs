@@ -1,5 +1,12 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough, Writable } from 'node:stream';
@@ -44,7 +51,11 @@ async function makeWorld(t, providerOpts = {}, wrap = (provider) => provider) {
 
   writeSpec(world.specRoot, { 'a.txt': '1' });
 
-  const provider = fakeProvider({ liveDir: world.liveDir, metaDir: world.metaDir, ...providerOpts });
+  const provider = fakeProvider({
+    liveDir: world.liveDir,
+    metaDir: world.metaDir,
+    ...providerOpts,
+  });
 
   world.authority = createAuthority({
     stateDir: world.stateDir,
@@ -186,7 +197,10 @@ test('the wire names sessions by id, never by path', async (t) => {
   t.after(() => rmSync(outside, { recursive: true, force: true }));
 
   writeFileSync(join(outside, 'secret.jsonl'), readFileSync(transcript));
-  symlinkSync(join(outside, 'secret.jsonl'), join(root, 'projects', '-Users-dev-app', 'evil.jsonl'));
+  symlinkSync(
+    join(outside, 'secret.jsonl'),
+    join(root, 'projects', '-Users-dev-app', 'evil.jsonl')
+  );
 
   const code = async (method, params) => (await client.send(method, params)).error?.code;
 
@@ -217,7 +231,7 @@ test('a server spawned without --allow reads, plans and reports drift, and canno
 
   const plan = await client.execute(makeRef({ op: 'infra_plan' }));
 
-  assert.equal(plan.ok, true);
+  assert.equal(plan.outcome, 'done');
   assert.equal(plan.data.kind, 'infra_plan');
   assert.deepEqual(plan.data.summary, { add: 1, change: 0, destroy: 0 });
 
@@ -252,7 +266,9 @@ test('a server spawned without --allow reads, plans and reports drift, and canno
   assert.equal(status.status.stateVersion, 0);
   assert.equal(status.status.head, 'none');
   assert.equal((await client.send('infra.status', { stack: 'nope' })).error.code, 'not_found');
-  assert.equal((await client.send('infra.status', { stack: '../etc' })).error.code, 'not_found');
+
+  // A stack name is a name: anything that could be read as a path never reaches the registry.
+  assert.equal((await client.send('infra.status', { stack: '../etc' })).error.code, 'bad_params');
 });
 
 test('with --allow, plan -> confirm -> apply runs over the wire and refusals are results', async (t) => {
@@ -268,20 +284,21 @@ test('with --allow, plan -> confirm -> apply runs over the wire and refusals are
   const asked = await client.send('execute', { ref: makeRef(op, plan.stateVersion) });
 
   assert.equal(asked.ok, true);
-  assert.equal(asked.result.result.ok, false);
-  assert.equal(asked.result.result.reason, 'needs_confirmation');
+  assert.equal(asked.result.outcome, 'refused');
+  assert.equal(asked.result.reason, 'needs_confirmation');
   assert.deepEqual(readLive(world.liveDir), {});
 
-  const token = asked.result.result.confirmToken;
+  const token = asked.result.confirmToken;
   const applied = await client.execute(makeRef(op, plan.stateVersion, token));
 
-  assert.equal(applied.ok, true);
+  assert.equal(applied.outcome, 'done');
   assert.deepEqual(applied.receipt, {
-    status: 'applied',
+    kind: 'infra',
     stack: 'demo',
     seq: 1,
-    kind: 'apply',
+    op: 'infra_apply',
     planHash: plan.planHash,
+    status: 'applied',
   });
   assert.deepEqual(readLive(world.liveDir), { 'a.txt': '1' });
 
@@ -322,8 +339,8 @@ test('pipelined requests on one stack never run the provider twice at once', asy
   ]);
 
   assert.deepEqual(
-    reads.map((result) => result.ok),
-    [true, true, true]
+    reads.map((result) => result.outcome),
+    ['done', 'done', 'done']
   );
 
   // Two applies with the same confirmed ref: the second does not queue, it is refused.
@@ -398,7 +415,9 @@ test('input that ends mid-line is a fault; input that ends cleanly drains and ex
   // The batch form: everything received before the end of input runs.
   const batch = inProcess(serve, { roots: [root] });
 
-  batch.raw('{"id":1,"method":"hello"}\n{"id":2,"method":"sessions"}\n{"id":3,"method":"doctor"}\n');
+  batch.raw(
+    '{"id":1,"method":"hello"}\n{"id":2,"method":"sessions"}\n{"id":3,"method":"doctor"}\n'
+  );
   batch.end();
 
   assert.deepEqual(await batch.server.done, { reason: 'eof', exitCode: 0, answered: 3 });
@@ -422,9 +441,12 @@ test('two requests in flight under one id end the connection; the first is still
 
   assert.equal(fault.error.code, 'duplicate_id');
 
+  // The fault line waits for the request it interrupted: it is the last thing written.
+  assert.equal(client.lines.at(-1), fault);
+
   // The fault cancelled the plan before it claimed anything, and said so under its id.
   assert.equal(answer.ok, true);
-  assert.equal(answer.result.result.reason, 'cancelled');
+  assert.equal(answer.result.reason, 'cancelled');
 });
 
 test('chunk edges, CRLF and blank lines do not change what a request means', async (t) => {
@@ -555,7 +577,7 @@ test('a stop signal cancels what has not claimed anything and answers what never
   const byId = new Map(client.lines.map((line) => [line.id, line]));
 
   // The plan in flight was cancelled by the authority: a result, with nothing claimed.
-  assert.equal(byId.get(1).result.result.reason, 'cancelled');
+  assert.equal(byId.get(1).result.reason, 'cancelled');
 
   // The requests behind it never started, and are told so.
   assert.equal(byId.get(2).error.code, 'shutting_down');
@@ -586,7 +608,7 @@ test('a claimed apply runs to its outcome through a stop signal', async (t) => {
 
   const applied = await applying;
 
-  assert.equal(applied.ok, true);
+  assert.equal(applied.outcome, 'done');
   assert.equal(applied.receipt.status, 'applied');
   assert.deepEqual(await client.server.done, { reason: 'signal', exitCode: 143, answered: 3 });
   assert.deepEqual(readLive(world.liveDir), { 'a.txt': '1' });
@@ -620,8 +642,9 @@ test('a second stop signal asks the provider to stop; the ledger records an inte
   const result = await applying;
 
   // Not a refusal: a sequence was claimed, so the result carries a receipt.
-  assert.equal(result.ok, false);
+  assert.equal(result.outcome, 'failed');
   assert.equal(result.reason, 'apply_failed');
+  assert.equal(result.receipt.status, 'failed');
   assert.equal(result.receipt.seq, 1);
 
   const outcome = world.readLedger('000001.outcome.json');
@@ -635,13 +658,19 @@ test('a closed output stream cancels unclaimed work and still finishes a claimed
   const planning = await makeWorld(t, { planDelayMs: 10_000 });
   const reader = inProcess(serve, { authority: planning.authority });
 
-  reader.raw(`${JSON.stringify({ id: 1, method: 'execute', params: { ref: makeRef({ op: 'infra_plan' }) } })}\n`);
+  reader.raw(
+    `${JSON.stringify({ id: 1, method: 'execute', params: { ref: makeRef({ op: 'infra_plan' }) } })}\n`
+  );
 
   await until(() => readEvents(planning.metaDir).length > 0, 'the plan to start');
 
   reader.output.destroy();
 
-  assert.deepEqual(await reader.server.done, { reason: 'output_closed', exitCode: 74, answered: 1 });
+  assert.deepEqual(await reader.server.done, {
+    reason: 'output_closed',
+    exitCode: 74,
+    answered: 1,
+  });
   assert.equal(readEvents(planning.metaDir).at(-1).event, 'plan-cancelled');
 
   const applying = await makeWorld(t, { applyDelayMs: 150 });

@@ -10,6 +10,11 @@ export * from './lint.js';
 export * from './validate.js';
 export { CONTRACT_DIGEST, CONTRACT_SCHEMA_TEXT };
 
+// The contract as TypeScript types, generated from the schema file, and the comparison that
+// holds hand-written types to them at compile time.
+export type * as Contract from './types.gen.js';
+export type { Assert, Full, Plain, Same, Within } from './conformance.js';
+
 /**
  * The published contract, as this build carries it. `contract/agentic-1.schema.json` is the
  * source; the build embeds it so the bytes `ae schema` prints, the schema the server checks

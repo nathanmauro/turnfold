@@ -195,7 +195,15 @@ export interface ActionDescriptor {
   readonly subject: ActionSubject;
   readonly availability: ActionAvailability;
   readonly effect: ActionEffect;
+  /**
+   * What running the action can do, for a surface to show. It is `safetyOf(effect)`, stated
+   * so a caller in another language does not need the table. The authority never reads it.
+   */
+  readonly safety: Safety;
 }
+
+/** A descriptor before its safety is looked up. */
+type ActionDraft = Omit<ActionDescriptor, 'safety'>;
 
 export interface SendReceipt {
   readonly kind: 'send';
@@ -454,6 +462,10 @@ export function safetyOf(effect: ActionEffect): Safety {
   }
 }
 
+function withSafety(draft: ActionDraft): ActionDescriptor {
+  return { ...draft, safety: safetyOf(draft.effect) };
+}
+
 export interface ActionCapabilitySnapshot {
   readonly surface: ReadonlySet<SurfaceCap>;
   readonly runtime?: ReadonlySet<RuntimeCap>;
@@ -500,7 +512,7 @@ export function resolveCommandActions(
     outputView.fullHandle !== undefined ||
     (outputView.totalUnits ?? 0) > 0;
 
-  const actions: ActionDescriptor[] = [
+  const actions: ActionDraft[] = [
     {
       id: 'copyCommand',
       label: 'Copy command',
@@ -545,7 +557,7 @@ export function resolveCommandActions(
     },
   ];
 
-  return actions;
+  return actions.map(withSafety);
 }
 
 export interface ResolveSessionActionsOptions {
@@ -590,7 +602,7 @@ export function resolveSessionActions(
   const stateVersion = opts.stateVersion ?? 0;
   const subject: ActionSubject = { kind: 'session', uri: session.uri };
   const sessionTarget: InvokeTarget = { kind: 'session', session: session.uri };
-  const actions: ActionDescriptor[] = [];
+  const actions: ActionDraft[] = [];
 
   if (opts.lastAnswer) {
     const clean = sanitizeDisplayText(opts.lastAnswer);
@@ -742,7 +754,7 @@ export function resolveSessionActions(
     },
   });
 
-  return actions;
+  return actions.map(withSafety);
 }
 
 export interface ResolveInfraActionsOptions {
@@ -780,7 +792,7 @@ export function resolveInfraActions(
   const availabilityFor = (cap: RuntimeCap): ActionAvailability =>
     runtime.has(cap) ? { ok: true } : { ok: false, reason: 'unsupported' };
 
-  const actions: ActionDescriptor[] = [
+  const actions: ActionDraft[] = [
     {
       id: 'infraPlan',
       label: `Plan ${plan.stack}`,
@@ -833,7 +845,7 @@ export function resolveInfraActions(
     },
   });
 
-  return actions;
+  return actions.map(withSafety);
 }
 
 export interface LocalActionHost {

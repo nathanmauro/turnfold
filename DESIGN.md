@@ -308,33 +308,53 @@ flowchart LR
     no auth surface, no shared resident daemon. It removes the per-call spawn for 2s-polling Herdr
     mods, Java Black Box, and Python `session-journey`, and it is how a surface other than the CLI
     drives plan/confirm/apply. Built in slice 2; the contract is §3.3.1.
-  - Every `--json` response and every wire response carries `"schema": "agentic/1"`. The wire
-    types live in `@agentic-sdk/core` (`wire.ts`). A JSON Schema generated from them, the
-    contract for Python, Java, and shell callers, is not published yet (§7.4).
+  - Every `--json` response and every wire response carries `"schema": "agentic/1"`. The
+    contract for Python, Java, Rust and shell callers is one JSON Schema file,
+    `contract/agentic-1.schema.json`, printed by `ae schema` (§3.3.2). The TypeScript types in
+    `@agentic-sdk/core` (`wire.ts`, `actions.ts`, `model.ts`) describe the same shapes and
+    are held to the file by tests; the file, not the types, is what is published.
 
-#### 3.3.1 The `ae serve --stdio` Wire (as built, slice 2)
+#### 3.3.1 The `ae serve --stdio` Wire (as built, slices 2 and 3)
 
 One JSON object per line in each direction, UTF-8, split on `0x0A`:
 
 ```text
 -> {"id": 7, "method": "execute", "params": {"ref": {...}}}
-<- {"schema": "agentic/1", "id": 7, "ok": true, "result": {"result": {"ok": false, "reason": "needs_confirmation", ...}}}
-<- {"schema": "agentic/1", "id": null, "ok": false, "error": {"code": "parse_error", "message": "..."}}
+<- {"schema": "agentic/1", "id": 7, "ok": true, "result": {"outcome": "refused", "reason": "needs_confirmation", "confirmToken": "...", "data": {...}}}
+<- {"schema": "agentic/1", "id": 8, "ok": false, "error": {"code": "not_found", "phase": "failed", "message": "..."}}
+<- {"schema": "agentic/1", "id": null, "ok": false, "error": {"code": "parse_error", "phase": "rejected", "message": "..."}}
 ```
 
 - **The envelope is bespoke, not JSON-RPC, on purpose.** `ok: false` is transport only: the
-  request never reached the code that would answer it. An `ExecuteResult`, refusals included,
-  always travels as `ok: true`. A client library that turns protocol errors into exceptions
-  therefore cannot lose `needs_confirmation`, `plan_drifted` or an `apply_failed` receipt in a
+  request has no result. An `ExecuteResult`, refusals and failed applies included, always
+  travels as `ok: true`, and the result of `execute` is the `ExecuteResult` itself, with
+  nothing wrapped around it. A client library that turns protocol errors into exceptions
+  therefore cannot lose `needs_confirmation`, `plan_drifted` or a failed apply's receipt in a
   `catch`. A line carrying a `jsonrpc` key is refused, so nobody mistakes the one for the other.
-- **Two rules a client can rely on.** Every accepted request gets exactly one response line
-  carrying its `id` (a string of 1 to 128 characters or a safe integer, echoed with its type).
-  A response with `id: null` means the connection is ending because the server could not tell
-  what it was sent; anything still unanswered never ran.
+- **Three rules a client can rely on.**
+  1. Every accepted request gets exactly one response line carrying its `id` (a string of 1
+     to 128 characters or a safe integer, echoed with its type).
+  2. A response with `id: null` is the last line the server writes. It is held back until
+     every request already started has answered, so a client reads it as "nothing else is
+     coming"; a request with no answer by then never ran.
+  3. `error.phase` says whether a failed request started, whatever its `code` is.
+     `rejected`: nothing was read, run or changed (`bad_params`, `unknown_method`,
+     `not_permitted`, `unsupported_schema`, `shutting_down`, and every `id: null` fault).
+     `failed`: the server started it and could not answer (`not_found`, `unavailable`,
+     `result_too_large`, `internal_error`). After `failed` on a mutating `execute`, read
+     `infra.status` before sending it again.
+- **Two places a client branches, two it only displays.** `error.phase` and
+  `result.outcome` (`done` | `refused` | `failed`) are closed and will never gain a value.
+  `error.code` and `reason` explain them and may. A client written today therefore knows what
+  to do with an error code or a refusal reason invented next year.
 - **Methods:** `hello`, `sessions`, `commands`, `explain`, `output`, `doctor`, `infra.status`
   and `execute`. The read methods share `packages/cli/src/queries.ts` with `ae <verb> --json`,
-  so both print the same bodies. Params are checked against a per-method table: a missing,
-  mistyped or unknown param is `bad_params`.
+  so both print the same bodies: a `--json` document is the method's result with `schema`
+  added, and `ae infra <verb> --json` prints the `ExecuteResult` that `execute` returns.
+- **Requests are checked against the published schema, strictly.** The server has no second
+  table of what a request may say. A missing or mistyped param, or anything the schema does
+  not name at any depth of the request (a property on the ref, on its op, on its target), is
+  `bad_params` with a JSON Pointer to it, and never reaches the authority.
 - **A request names no paths.** A session is named by id or id prefix (`[A-Za-z0-9._-]`, no
   separators), `doctor` takes `recent: N` and not a file, and `ae infra init`, which binds a
   stack to a spec directory, is not a method at all. Responses can still show one (a plan's
@@ -346,31 +366,81 @@ One JSON object per line in each direction, UTF-8, split on `0x0A`:
   op this build does not know is `bad_params` and never reaches the authority. `--allow` only
   opens the door: every gate of §3.6.1 still runs behind it.
 - **Limits** (reported by `hello`): request lines up to 1 MiB, 64 requests accepted and not yet
-  answered, response lines up to 8 MiB. A larger result is `result_too_large`, naming `limit` as
-  the way out. When 64 requests are in flight, or 8 MiB of responses are unwritten, the server
-  stops reading. It never drops a request or a response.
+  answered, response lines up to 8 MiB. A larger read result is `result_too_large`, naming
+  `limit` as the way out. An `execute` result must always arrive, so one that is too large is
+  sent without its `data` and with `dataOmitted: true`: the plan can be read again, the
+  confirm token and the receipt cannot. When 64 requests are in flight, or 8 MiB of responses
+  are unwritten, the server stops reading. It never drops a request or a response.
 - **Order.** Requests are dispatched in arrival order. Reads answer in that order; `execute`
   is asynchronous, so its answer can arrive after later reads. Match by `id`. Two requests in
   flight under one `id` end the connection (`duplicate_id`).
 - **A line the server cannot attribute to a request ends the connection:** bytes that are not
   UTF-8 JSON, an unusable `id`, a line over the limit, input that ends mid-line, a duplicate
-  `id`. The server writes one `id: null` response and exits 65. Requests that arrived whole
-  before the bad line still run, in order.
+  `id`. The server writes one `id: null` response, after the answers to everything it had
+  started, and exits 65. Requests that arrived whole before the bad line still run, in order.
 
 **Stopping.** "Dies with its parent" means: it accepts nothing more, and exits once every
 apply it claimed has an outcome in the ledger. It never abandons a claimed apply to exit sooner
 (§3.6.1, the claim is the point of no return).
 
-| The parent...                                    | Request not started      | Started, nothing claimed | Claimed apply                                                                   | Exit     |
-| :----------------------------------------------- | :----------------------- | :----------------------- | :------------------------------------------------------------------------------ | :------- |
-| closes the server's stdin (end of input)         | runs                     | runs                     | runs to its outcome                                                             | 0        |
-| sends SIGTERM, SIGINT or SIGHUP                  | answered `shutting_down` | refused `cancelled`      | runs to its outcome and is answered                                             | 128 + n  |
-| sends a second signal                            |                          |                          | provider asked to stop at a safe point; `apply_failed`, ledger `interrupted`    | 128 + n  |
-| stops reading, or closes the server's stdout     | never runs               | refused `cancelled`      | runs to its outcome; the ledger is the answer                                   | 74       |
-| dies with the pipes held open by another process | never runs               | refused `cancelled`      | runs to its outcome (a 1s parent-pid watchdog notices)                          | 74       |
-| sends a line that is not the protocol            | never runs               | refused `cancelled`      | runs to its outcome                                                             | 65       |
-| (server bug: uncaught exception)                 | answered `shutting_down` | refused `cancelled`      | runs to its outcome                                                             | 70       |
-| SIGKILLs the server                              |                          |                          | the provider finishes alone; the stack is owned until it exits, then `in_doubt` | (killed) |
+| The parent...                                    | Request not started      | Started, nothing claimed | Claimed apply                                                                    | Exit     |
+| :----------------------------------------------- | :----------------------- | :----------------------- | :------------------------------------------------------------------------------- | :------- |
+| closes the server's stdin (end of input)         | runs                     | runs                     | runs to its outcome                                                              | 0        |
+| sends SIGTERM, SIGINT or SIGHUP                  | answered `shutting_down` | refused `cancelled`      | runs to its outcome and is answered                                              | 128 + n  |
+| sends a second signal                            |                          |                          | provider asked to stop at a safe point; `failed` + receipt, ledger `interrupted` | 128 + n  |
+| stops reading, or closes the server's stdout     | never runs               | refused `cancelled`      | runs to its outcome; the ledger is the answer                                    | 74       |
+| dies with the pipes held open by another process | never runs               | refused `cancelled`      | runs to its outcome (a 1s parent-pid watchdog notices)                           | 74       |
+| sends a line that is not the protocol            | never runs               | refused `cancelled`      | runs to its outcome                                                              | 65       |
+| (server bug: uncaught exception)                 | answered `shutting_down` | refused `cancelled`      | runs to its outcome                                                              | 70       |
+| SIGKILLs the server                              |                          |                          | the provider finishes alone; the stack is owned until it exits, then `in_doubt`  | (killed) |
+
+#### 3.3.2 The Published Contract (`contract/agentic-1.schema.json`, slice 3)
+
+`agentic/1` is one hand-kept JSON Schema file (draft 2020-12, 120 definitions). It is the
+source: the build embeds it byte for byte (`scripts/gen-contract.mjs` writes
+`packages/core/src/contract/schema.gen.ts`, and `--check` fails when that is stale), so the
+bytes `ae schema` prints, the schema the server checks requests against and the digest `hello`
+reports are one thing.
+
+- **Why hand-kept, not generated from the TypeScript.** A generator publishes whatever the
+  types happen to say, including accidents. The file is written for a reader who will never
+  see the TypeScript, and the code is held to it: every line the server writes in the test
+  suite, every `--json` document and every `ExecuteResult` the authority returns is validated
+  against it, strictly.
+- **A keyword profile small enough to implement anywhere.** `type`, `properties`, `required`,
+  `additionalProperties`, `items`, `const`, `enum`, `oneOf`, `$ref`, `pattern`, `minLength`,
+  `maxLength`, `minimum`, `maximum`. No `allOf`, `anyOf`, `if`, `not` or `format`. A validator
+  for it is about 350 lines (`packages/core/src/contract/validate.ts`); a linter
+  (`lint.ts`) holds the file to the profile, and each rule exists for a reason another
+  language would otherwise trip on:
+  - every `oneOf` of objects names its discriminator (`x-agentic-discriminator`) and each
+    member pins it with a `const`, so a union is a `match`, a sealed interface or a tagged
+    enum, never a guess from which properties are present;
+  - a property is optional or nullable, never both;
+  - every integer states bounds inside the IEEE 754 safe range;
+  - string lengths count code points, and patterns are anchored and avoid the constructs
+    that differ between ECMAScript, Python `re`, Java and RE2;
+  - every definition is described and reachable from a method, a document or a root.
+- **Requests closed, responses open.** A server validates a request strictly: an unknown
+  property, enum value or union member anywhere in it is `bad_params`. A client reads a
+  response tolerantly: it ignores properties it does not know, reads an unknown value of an
+  open enum (`x-agentic-known`) as the fallback the schema names (`x-agentic-unknown`), and
+  treats a union member with an unknown discriminator as one it cannot act on. `enum` is used
+  only where the list can never grow, and `x-agentic-closed` says why.
+- **Machine-readable tables in `x-agentic`:** `methods` (params and result definition per
+  method), `documents` (the definition each `ae <verb> --json` prints), `ops` (action id,
+  mutating or not, and the kind of `data` per op), `roots`, and the rules above as prose. The
+  `ops` table is checked against `OP_TABLE` in `actions.ts`, the one place the code decides
+  what an op is.
+- **Identity.** `ae schema` prints the file; `ae schema --digest` prints
+  `sha256:<hex of the file>`; `ae schema --revision` prints its revision. `hello.contract`
+  carries `{id, revision, digest}`, so a client pins the digest it was written against and
+  knows at connect time whether the server speaks exactly that, something newer, or a draft.
+  Revision 0 is a draft and may still change shape. From revision 1 the file changes only by
+  addition, and each addition bumps the revision.
+- **A ref round-trips verbatim.** A client sends back exactly the `ActionRef` an action
+  carried, adding only `confirmToken`. It never rebuilds one from parts it understood, so a
+  server can add to a ref without breaking any client.
 
 ### 3.4 Exact TypeScript Interfaces
 
@@ -757,14 +827,16 @@ export declare function sanitizeDisplayText(text: string): string;
 export declare function redactForEgress(text: string): { text: string; redactions: number };
 ```
 
-#### C. Capability & Action Layer (`@agentic-sdk/core` `actions.ts` + `@agentic-sdk/node` `execute.ts`)
+#### C. Capability & Action Layer (`@agentic-sdk/core` `actions.ts` + `@agentic-sdk/node` `authority/`)
+
+As built. Every shape here that crosses a process boundary is in the published contract
+(§3.3.2) under the same name.
 
 ```ts
 export type RuntimeCap =
-  | 'readTurns'
-  | 'readCommands'
-  | 'readOutput'
-  | 'lastAnswer'
+  | 'commands'
+  | 'full_output'
+  | 'last_answer'
   | 'diff'
   | 'focus'
   | 'send'
@@ -772,41 +844,47 @@ export type RuntimeCap =
   | 'approve'
   | 'resume'
   | 'fork'
-  | 'infraPlan'
-  | 'infraApply'
-  | 'infraRevert'
-  | 'infraDrift';
+  | 'infra_plan'
+  | 'infra_apply'
+  | 'infra_revert'
+  | 'infra_drift';
 
 export type SurfaceCap =
-  'clipboard' | 'blobFetch' | 'openFile' | 'diffView' | 'paneFocus' | 'shareUrl' | 'voiceTts';
+  | 'clipboard'
+  | 'blob_fetch'
+  | 'open_editor'
+  | 'diff_view'
+  | 'pane_focus'
+  | 'share_url'
+  | 'voice_tts';
 
 export type ActionId =
   | 'copyCommand'
   | 'copyOutput'
-  | 'copyRawOutput'
+  | 'copyOutputRaw'
   | 'explain'
   | 'open'
   | 'diff'
+  | 'resume'
+  | 'fork'
+  | 'shareLink'
   | 'lastAnswer'
   | 'focus'
   | 'send'
   | 'interrupt'
   | 'approve'
-  | 'resume'
-  | 'fork'
-  | 'shareLink'
   | 'infraPlan'
   | 'infraApply'
   | 'infraRevert'
   | 'infraDrift';
 
 export type Op =
-  | { op: 'send'; text: string; sendId: string }
+  | { op: 'send'; text: string }
   | { op: 'interrupt' }
-  | { op: 'approve'; approvalItemId: string; promptHash: string; optionId: string }
-  | { op: 'diff'; scope: 'session_patches' | 'worktree' }
-  | { op: 'resume'; prompt?: string }
+  | { op: 'approve'; optionId: string; approvalItemId: string; promptHash: string }
+  | { op: 'resume' }
   | { op: 'fork'; fromTurnId?: string }
+  | { op: 'diff' }
   // One home per fact: the stack is on the target, the hash and revision are on the op.
   // Provider and spec path never cross the wire (§3.6.1).
   | { op: 'infra_plan' }
@@ -814,25 +892,39 @@ export type Op =
   | { op: 'infra_revert'; targetRevision: number; inversePlanHash?: string }
   | { op: 'infra_drift' };
 
+// Every union is tagged. A reader never infers a member from which properties are present.
 export type InvokeTarget =
-  | { slot: SlotUri; expectSession: SessionUri; epoch: number } // send, interrupt, approve
-  | { session: SessionUri } // diff, resume, fork
-  | { stack: string }; // infraPlan/Apply/Revert/Drift; a registered stack id, never a path
+  | { kind: 'slot'; slot: SlotUri; expectSession: SessionUri; epoch: number } // send, interrupt, approve
+  | { kind: 'session'; session: SessionUri } // diff, resume, fork
+  | { kind: 'stack'; stack: string }; // a registered stack id, never a path
 
-// Wire-safe mutation reference — safety is NEVER trusted from the client (C2)
+// What an action is about, for display and grouping. No gate reads it.
+export type ActionSubject =
+  | { kind: 'item'; ref: ItemRef }
+  | { kind: 'session'; uri: SessionUri }
+  | { kind: 'stack'; uri: StackUri }; // `infra://stack/<id>`
+
+// Wire-safe invocation reference. Nothing in it is trusted beyond naming what the caller
+// wants (C2). It round-trips verbatim: a caller adds `confirmToken` and nothing else.
 export interface ActionRef {
   actionId: ActionId;
-  subject: ItemRef | SessionUri | StackUri; // StackUri = `infra://stack/<id>`
+  subject: ActionSubject;
   target: InvokeTarget;
   op: Op;
   stateVersion: number; // version of the target's authority-owned state (ledger seq for a stack)
   argsHash: string; // display tag only; the authority never compares it
-  confirmToken?: string; // server-issued one-time token for destructive ops
+  confirmToken?: string; // server-issued, single-use
 }
 
 export type ActionEffect =
-  | { kind: 'copy'; inline: string; fullHandle?: BlobHandle; complete: boolean; raw?: boolean }
-  | { kind: 'open_location'; path: string; line?: number; endLine?: number }
+  | {
+      kind: 'copy';
+      inline: string;
+      fullHandle?: BlobHandle;
+      complete: boolean;
+      rawAvailable: boolean;
+    }
+  | { kind: 'open_location'; path: string; line?: number }
   | { kind: 'navigate'; target: SessionUri | SlotUri; fallbackCopyText: string }
   | { kind: 'present_text'; title: string; text: string; spokenText?: string }
   | { kind: 'invoke'; ref: ActionRef; cliArgv: string[] }; // argv[], NEVER a shell string
@@ -842,6 +934,7 @@ export interface Safety {
   destructive: boolean;
   idempotent: boolean;
   requiresConfirmation: boolean;
+  sideEffect: 'none' | 'clipboard' | 'navigation' | 'session_write' | 'process_exec';
 }
 
 export type RefusalCode =
@@ -851,61 +944,105 @@ export type RefusalCode =
   | 'prompt_open'
   | 'composer_dirty'
   | 'needs_confirmation'
+  | 'unsupported'
+  | 'no_output'
+  | 'missing_surface_cap'
   | 'stale_state' // another apply landed since the ref was made
   | 'plan_drifted' // a fresh plan no longer matches the bound planHash
   | 'spec_dirty' // a revert would overwrite spec edits no revision holds
   | 'plan_failed' // the provider could not plan; nothing changed
-  | 'unsupported';
+  | 'cancelled' // the caller went away before anything was claimed
+  | 'imperative_infra_mutation';
 
 export interface ActionDescriptor {
   id: ActionId;
   label: string;
-  subject: ItemRef | SessionUri;
+  subject: ActionSubject;
   availability: { ok: true } | { ok: false; reason: RefusalCode };
   effect: ActionEffect;
+  // safetyOf(effect), stated so a caller in another language does not need the table.
+  // For display: the authority recomputes it and never reads this.
+  safety: Safety;
 }
 
-export type Receipt =
-  | { status: 'delivered'; prompt: ItemRef }
-  | { status: 'queued' }
-  | { status: 'unconfirmed'; sendId: string }
-  | InfraReceipt;
+export type Receipt = SendReceipt | InfraReceipt; // tagged by `kind`
 
+export interface SendReceipt {
+  kind: 'send';
+  status: 'delivered' | 'queued' | 'unconfirmed';
+  prompt?: ItemRef; // with `delivered`
+  sendId?: string; // with `unconfirmed`
+}
+
+// Proof that the authority claimed ledger sequence `seq` and ran the provider.
 export interface InfraReceipt {
-  status: 'applied' | 'apply_failed';
+  kind: 'infra';
   stack: string;
-  seq: number; // the ledger sequence the authority claimed
-  kind: 'apply' | 'revert';
+  seq: number;
+  op: 'infra_apply' | 'infra_revert';
   planHash: string;
+  status: 'applied' | 'failed'; // what the ledger recorded for `seq`
 }
 
-// A refusal never carries a receipt: nothing was claimed and nothing ran. Once a ledger
-// sequence is claimed the result always carries one, including when the provider fails.
-export type ExecuteResult =
-  | { ok: true; receipt?: Receipt; data?: unknown }
-  | {
-      ok: false;
-      reason: RefusalCode;
-      successorUri?: SessionUri;
-      confirmToken?: string;
-      detail?: string;
-      data?: unknown; // e.g. the plan as it is now, on plan_drifted / needs_confirmation
-    }
-  | { ok: false; reason: 'apply_failed'; receipt: InfraReceipt; detail: string };
+export type ExecuteData = InfraPlanArtifact | InfraDriftReport; // tagged by `kind`
 
-export declare function safetyOf(effect: ActionEffect): Safety; // static lookup table
-export declare function resolveActions(ctx: {
-  session: SessionFact;
-  binding?: Binding;
-  attention?: Attention;
-  command?: { fact: CommandFact; view: CommandView; output: OutputView };
-  runtimeCaps: ReadonlySet<RuntimeCap>;
-  surfaceCaps: ReadonlySet<SurfaceCap>;
-  stateVersion: number;
-}): ActionDescriptor[];
+// `outcome` is the whole classification. `reason` explains it and may gain values, so a
+// caller branches on `outcome` and only displays or matches `reason`. A receipt is present
+// exactly when something was claimed.
+export type ExecuteResult =
+  // The op ran. A read, or an apply that found nothing to change, has no receipt.
+  | { outcome: 'done'; receipt?: Receipt; data?: ExecuteData; dataOmitted?: boolean }
+  // Nothing was claimed and nothing ran. Never a receipt.
+  | {
+      outcome: 'refused';
+      reason: RefusalCode;
+      detail?: string;
+      confirmToken?: string; // with needs_confirmation
+      data?: ExecuteData; // the plan as it is now, with needs_confirmation and plan_drifted
+      dataOmitted?: boolean;
+    }
+  // Something was claimed and then went wrong. Some of it may have taken effect.
+  | { outcome: 'failed'; reason: 'apply_failed'; receipt: Receipt; detail: string };
+
+// The one table of ops: the action an op belongs to, its safety and the kind of `data` it
+// returns. READ_ONLY_OPS, MUTATING_OPS, safetyOf() and the contract's `x-agentic.ops` are all
+// read from it, so they cannot disagree.
+export declare const OP_TABLE: Readonly<Record<Op['op'], OpSpec>>;
+export declare function safetyOf(effect: ActionEffect): Safety; // never read from wire JSON
+
+export declare function resolveCommandActions(
+  session: SessionFact,
+  command: CommandView,
+  output: OutputView,
+  caps: { surface: ReadonlySet<SurfaceCap>; runtime?: ReadonlySet<RuntimeCap> }
+): ActionDescriptor[];
+
+export declare function resolveSessionActions(
+  session: SessionFact,
+  opts: {
+    binding?: Binding;
+    attention?: Attention;
+    lastAnswer?: string;
+    surfaceLink?: string;
+    stateVersion?: number;
+    surface: ReadonlySet<SurfaceCap>;
+    runtime?: ReadonlySet<RuntimeCap>;
+  }
+): ActionDescriptor[];
+
+export declare function resolveInfraActions(
+  plan: InfraPlanArtifact,
+  opts?: { runtime?: ReadonlySet<RuntimeCap>; revertTo?: number }
+): ActionDescriptor[];
 
 // @agentic-sdk/node — the ONLY place execution authority lives
-export declare function execute(ref: ActionRef): Promise<ExecuteResult>;
+export interface Authority {
+  execute(
+    ref: ActionRef,
+    opts?: { cancel?: AbortSignal; interrupt?: AbortSignal }
+  ): Promise<ExecuteResult>;
+  // ...status(), initStack() (§3.6.1)
+}
 ```
 
 ### 3.5 Security & Trust Boundaries
@@ -1306,11 +1443,19 @@ migrations.
 ├── pnpm-workspace.yaml
 ├── tsconfig.base.json / tsconfig.json
 ├── DESIGN.md                 # This specification
+├── contract/
+│   └── agentic-1.schema.json # the published contract for agentic/1; the source (§3.3.2)
+├── scripts/
+│   └── gen-contract.mjs      # embeds the schema file into the build; --check fails if stale
 └── packages/
-    ├── core/                 # @agentic-sdk/core (+ /fold) — pure language-only ES2023
+    ├── core/                 # @agentic-sdk/core (+ /fold, /contract) — pure language-only ES2023
     │   └── src/{model,uri,sanitize,shell,view,actions}.ts
-    │       src/wire.ts                              # the serve envelope and op lists (§3.3.1)
+    │       src/wire.ts                              # the serve envelope (§3.3.1)
     │       src/fold/{events,envelope,claude}.ts
+    │       src/contract/{validate,lint,index}.ts    # the profile's validator and linter
+    │       src/contract/schema.gen.ts               # generated: the schema file and its digest
+    │       src/contract/types.gen.ts                # generated: the contract as TypeScript types
+    │       src/contract/conformance.ts              # compile-time: hand types == generated types
     ├── node/                 # @agentic-sdk/node — Node >=24 stdlib only
     │   └── src/{tail,blob,claude,clipboard,index}.ts
     │       src/authority/execute.ts                 # the gate pipeline (§3.6.1)
@@ -1321,6 +1466,7 @@ migrations.
             src/queries.ts    # the read verbs' bodies, shared by --json and the wire
             src/infra.ts      # infra init | plan | apply | revert | drift | log
             src/serve.ts      # serve --stdio (§3.3.1)
+            src/schema.ts     # schema | schema --digest | schema --revision
             src/signals.ts    # first stop signal cancels, a repeat interrupts
 ```
 
@@ -1348,7 +1494,10 @@ migrations.
 - `ae infra revert <stack> --to <revision> --at <stateVersion> [--plan <hash> --confirm <token>]`
   — two steps, same gates as apply.
 - `ae infra drift <stack>` — exit 0 in sync, 5 drifted or pending.
-- `ae infra log <stack>` — the ledger: every revision, its kind and its outcome.
+- `ae infra log <stack>` — the ledger: every revision, its op and its outcome. With `--json`,
+  the same view `infra.status` returns, not the ledger's own records.
+- `ae infra plan|apply|revert|drift --json` print the `ExecuteResult` the authority returned,
+  with `schema` added: the document `execute` answers with over the wire.
 - Exit codes for `ae infra`: 0 ok, 1 error or failed apply, 2 usage, 3 needs confirmation,
   4 refused, 5 not in sync. A first SIGINT, SIGTERM or SIGHUP cancels an `ae infra` verb that
   has not claimed a sequence; a claimed apply runs to its outcome, and a repeat asks the
@@ -1360,7 +1509,11 @@ migrations.
   session. Exit codes: 0 end of input, 2 usage, 65 a line that was not the protocol, 70
   internal error, 74 the parent went away, 128 + n stopped by signal n.
 
-### 7.3 Seven Mandatory Verification Gates (`node --test`, Zero Test Deps)
+- `ae schema` — prints `contract/agentic-1.schema.json` byte for byte, from the binary that
+  speaks it. `ae schema --digest` prints its sha256 as `hello.contract.digest` reports it;
+  `ae schema --revision` prints its revision (0: a draft).
+
+### 7.3 Mandatory Verification Gates (`node --test`, Zero Test Deps)
 
 1. **Pure-ES Guard Test:** Asserts `packages/core/dist/` contains zero references to `node:*`,
    `Buffer`, `process`, `URL`, `TextEncoder`, `Intl`, or `structuredClone` (guaranteeing GPUI-Kit
@@ -1392,6 +1545,19 @@ lines` on every file.
    `ae sessions`, `ae commands`, `ae copy-cmd --stdout`, `ae copy-out --stdout`, `ae explain`, and
    `ae doctor --recent 25`.
 
+8. **Contract Gates (slice 3):** the schema file passes its own linter, and the linter is
+   shown to reject each construct the profile rules out; the generated module is current and
+   `ae schema` through a late-read pipe equals the file byte for byte; `x-agentic.ops` equals
+   `OP_TABLE` and `x-agentic.methods` equals the server's method list; every line a server
+   writes in any test, every `--json` document and every `ExecuteResult` from the authority
+   validates strictly; everything the three `resolve*Actions` functions produce is an
+   `ActionDescriptor`; a ref taken from a descriptor is a valid request as it stands; every
+   error carries the phase its code implies; an oversized `execute` result loses only `data`;
+   and an unknown property at any depth of a request is `bad_params` before the authority is
+   called. Each of these was checked by breaking the code and watching a test fail. At
+   compile time, `conformance.ts` holds every hand-written wire type to the type generated
+   from the schema (slice 3b).
+
 ### 7.4 Next Sequence Post-Prototype
 
 **Slice 1 (2026-11-28, branch `slice-1`): the execution authority.** `execute(ActionRef)` with
@@ -1407,14 +1573,34 @@ verified against the real `ae` binary driving real Terraform through SIGTERM, a 
 and SIGKILL mid-apply (`packages/cli/test/serve-terraform.test.mjs`), and each gate was broken
 on purpose to check that a test fails.
 
-Next: the published JSON Schema for `agentic/1` (the rest of item 2); `riskOf()` learning that
-`ae infra ...` is the gated path, not an unknown command; then a `cockpit-svc` provider behind
-the same `InfraProvider` seam, which needs a read-only plan verb in `cockpit-svc` first.
+**Slice 3 (2026-11-28, branch `slice-3`): the published contract.** Slice 3a is the schema
+file, its validator and linter, `ae schema`, the server validating requests against the file,
+and the shape fixes that had to land before anything is frozen (§3.3.2): `ExecuteResult`
+discriminated by `outcome` and returned unwrapped, every union tagged, receipts tagged by kind,
+`error.phase`, the `id: null` line always last, `dataOmitted`, `safety` on every descriptor,
+and the ledger behind a view. Slice 3b turns the file back into TypeScript
+(`types.gen.ts`, emitted by the same script) and compares those types with the hand-written
+ones at compile time (`conformance.ts` in core and in the CLI): a property, a union member or
+an optional marker that only one of the two knows about is a build error, including ones no
+test exercises. The contract is at revision 0, a draft. Still to come in this slice: golden
+vectors, recorded transcripts and a second-language replay client that proves the file is
+enough to write one (3c); and a coverage gate, a compatibility gate against the frozen file,
+and the freeze to revision 1 (3d).
+
+Found on the way (slice 3a): a server whose parent died while its stderr was a dead pipe
+never exited. Each diagnostic it wrote failed, the failure was reported to the same pipe, and
+the loop starved the drain. Diagnostics can no longer raise, the crash handler stops first and
+reports at most three times, and `packages/cli/test/serve-process.test.mjs` kills a parent
+that owns every pipe but stdin. The stopping matrix of §3.3.1 now holds with stderr gone.
+
+Next after slice 3: `riskOf()` learning that `ae infra ...` is the gated path, not an unknown
+command; then a `cockpit-svc` provider behind the same `InfraProvider` seam, which needs a
+read-only plan verb in `cockpit-svc` first.
 
 1. Ship `core/fold/codex.ts` + `node/codex/{adapter,owner}.ts` (`ordinal === 0`, dual-stream
    `call_id` dedupe, observational `lsof`/IPC probe).
-2. ~~Add `ae serve --stdio` NDJSON child~~ (slice 2) + published JSON Schema for
-   `"schema": "agentic/1"`.
+2. ~~Add `ae serve --stdio` NDJSON child~~ (slice 2) + ~~published JSON Schema for
+   `"schema": "agentic/1"`~~ (slice 3a, revision 0; frozen at the end of slice 3).
 3. Execute **Deletion Ledger M1** (Black Box `BashBlock.tsx` / `bash.ts` + `herdr-phone`
    `toolDetail`) and **M2** (Herdr `sheaf/commands-parse.mjs` + `commands-feed.mjs`).
 4. Ship `node/herdr/{bind,attention,send}.ts` (time-ranged `Binding`, per-session append-only

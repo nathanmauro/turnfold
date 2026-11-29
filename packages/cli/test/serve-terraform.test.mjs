@@ -183,13 +183,14 @@ test('real Terraform, SIGTERM mid-apply: the server finishes the apply, then exi
   const answer = await response;
 
   assert.equal(answer.ok, true);
-  assert.equal(answer.result.result.ok, true);
-  assert.deepEqual(answer.result.result.receipt, {
-    status: 'applied',
+  assert.equal(answer.result.outcome, 'done');
+  assert.deepEqual(answer.result.receipt, {
+    kind: 'infra',
     stack: STACK,
     seq: 1,
-    kind: 'apply',
-    planHash: answer.result.result.data.planHash,
+    op: 'infra_apply',
+    planHash: answer.result.data.planHash,
+    status: 'applied',
   });
 
   const exit = await server.exited;
@@ -246,7 +247,7 @@ test('real Terraform, SIGKILL mid-apply: Terraform finishes alone and the stack 
   assert.equal(world.status().stateVersion, 1);
 
   // Live state is the truth, and Terraform wrote it: the next plan has nothing left to do.
-  const next = JSON.parse(world.ae('infra', 'plan', STACK, '--json').stdout).plan;
+  const next = JSON.parse(world.ae('infra', 'plan', STACK, '--json').stdout).data;
 
   assert.equal(next.stateVersion, 1);
   assert.deepEqual(next.changes, []);
@@ -282,10 +283,10 @@ test('real Terraform, SIGTERM twice mid-apply: Terraform is interrupted and the 
   const answer = await response;
 
   assert.equal(answer.ok, true);
-  assert.equal(answer.result.result.ok, false);
-  assert.equal(answer.result.result.reason, 'apply_failed');
-  assert.equal(answer.result.result.receipt.status, 'apply_failed');
-  assert.equal(answer.result.result.receipt.seq, 1);
+  assert.equal(answer.result.outcome, 'failed');
+  assert.equal(answer.result.reason, 'apply_failed');
+  assert.equal(answer.result.receipt.status, 'failed');
+  assert.equal(answer.result.receipt.seq, 1);
 
   const exit = await server.exited;
 
@@ -310,7 +311,7 @@ test('real Terraform, SIGTERM twice mid-apply: Terraform is interrupted and the 
 
   assert.equal(planned.status, 0, planned.stderr);
 
-  const next = JSON.parse(planned.stdout).plan;
+  const next = JSON.parse(planned.stdout).data;
 
   assert.equal(next.stateVersion, 1);
   assert.deepEqual(

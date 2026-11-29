@@ -116,7 +116,8 @@ export interface WireContract {
 }
 
 export interface WireHello {
-  readonly server: 'ae';
+  /** The name of the server. `ae` is this one; another implementation says its own. */
+  readonly server: string;
   readonly version: string;
   readonly contract: WireContract;
   readonly pid: number;

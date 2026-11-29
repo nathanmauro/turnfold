@@ -465,8 +465,10 @@ export async function main(argv: readonly string[], io: CliIo = DEFAULT_IO): Pro
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   // A reader that stops early (`ae schema | head`) is not an error worth a stack trace, and
-  // must not kill a verb that is still recording an outcome.
+  // must not kill a verb that is still recording an outcome. The same goes for stderr: a
+  // closed terminal must not end an apply between its claim and its outcome.
   process.stdout.on('error', () => undefined);
+  process.stderr.on('error', () => undefined);
 
   const code = await main(process.argv.slice(2));
 

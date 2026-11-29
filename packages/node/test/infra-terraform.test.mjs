@@ -211,6 +211,7 @@ test('real Terraform: plan, hash-bound apply, drift, fail-closed refusal and rev
       });
       const varied = await withVar.execute(makeRef({ op: 'infra_plan' }));
 
+      assert.equal(varied.outcome, 'done', JSON.stringify(varied));
       assert.notEqual(varied.data.planHash, first.planHash);
     }
   );

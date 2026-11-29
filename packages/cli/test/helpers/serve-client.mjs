@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { PassThrough } from 'node:stream';
+import { after } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { assertResponse } from '../../../core/test/helpers/contract.mjs';
 
@@ -37,6 +38,18 @@ export function wireClient(input, output) {
   const methods = new Map();
   let nextId = 1;
   let rest = '';
+  let broken = null;
+
+  /** A line outside the contract fails whoever is waiting, now, with the reason. */
+  const fail = (err) => {
+    broken ??= err;
+
+    for (const waiter of waiting.values()) {
+      waiter.reject(broken);
+    }
+
+    waiting.clear();
+  };
 
   /** Remembers which method each id asked for, so its result can be checked. */
   const note = (bytes) => {
@@ -63,17 +76,30 @@ export function wireClient(input, output) {
         break;
       }
 
-      const response = JSON.parse(rest.slice(0, newline));
+      const text = rest.slice(0, newline);
 
       rest = rest.slice(newline + 1);
 
-      // Every line the server writes is a response in the one schema, result included.
-      assertResponse(response, methods.get(JSON.stringify(response.id)));
-      assert.equal('result' in response, response.ok);
-      assert.equal('error' in response, !response.ok);
+      let response;
+
+      try {
+        response = JSON.parse(text);
+
+        // Every line the server writes is a response in the one schema, result included.
+        assertResponse(response, methods.get(JSON.stringify(response.id)));
+        assert.equal('result' in response, response.ok);
+        assert.equal('error' in response, !response.ok);
+      } catch (err) {
+        fail(err);
+
+        return;
+      }
+
+      const key = JSON.stringify(response.id);
 
       lines.push(response);
-      waiting.get(JSON.stringify(response.id))?.(response);
+      waiting.get(key)?.resolve(response);
+      waiting.delete(key);
     }
   });
 
@@ -85,7 +111,11 @@ export function wireClient(input, output) {
       return Promise.resolve(already);
     }
 
-    return new Promise((resolve) => waiting.set(key, resolve));
+    if (broken) {
+      return Promise.reject(broken);
+    }
+
+    return new Promise((resolve, reject) => waiting.set(key, { resolve, reject }));
   };
 
   const client = {
@@ -132,12 +162,31 @@ export function inProcess(serve, options = {}) {
   return { ...wireClient(input, output), server, input, output };
 }
 
+const spawned = new Set();
+
+/** Remembers a child so that a test that fails half way does not leave it running. */
+export function track(child) {
+  spawned.add(child);
+  child.once('close', () => spawned.delete(child));
+
+  return child;
+}
+
+// A leftover child holds this process's pipes open, and the test run would never end.
+after(() => {
+  for (const child of spawned) {
+    child.kill('SIGKILL');
+  }
+});
+
 /** A server in its own process: `node <script> serve <args>`. */
 export function spawnServer(script, args, env = {}) {
-  const child = spawn(process.execPath, [script, 'serve', ...args], {
-    env: { ...process.env, ...env },
-    stdio: ['pipe', 'pipe', 'pipe'],
-  });
+  const child = track(
+    spawn(process.execPath, [script, 'serve', ...args], {
+      env: { ...process.env, ...env },
+      stdio: ['pipe', 'pipe', 'pipe'],
+    })
+  );
 
   let stderr = '';
 

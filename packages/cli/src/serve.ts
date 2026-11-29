@@ -138,6 +138,7 @@ type QueueItem =
   { readonly line: Buffer } | { readonly fault: WireErrorCode; readonly message: string };
 
 const DEFAULT_OUTPUT_HIGH_WATER_BYTES = 8 * 1024 * 1024;
+const MAX_CRASH_REPORTS = 3;
 const ENVELOPE_KEYS: ReadonlySet<string> = new Set(['id', 'method', 'params']);
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -862,6 +863,21 @@ export async function runServeCli(
     return SERVE_EXIT.ok;
   }
 
+  // Diagnostics are for a person who may be gone. Once the parent has died, stderr can be a
+  // pipe with no reader, and every write to it fails. That failure must never become an
+  // uncaught exception: reporting it would write again, fail again, and spin for ever.
+  const ignoreStderrFailure = (): void => undefined;
+
+  process.stderr.on('error', ignoreStderrFailure);
+
+  const say = (text: string): void => {
+    try {
+      io.stderr(text);
+    } catch {
+      // Nobody is listening. The ledger is the record that matters, and it is not here.
+    }
+  };
+
   const server = serve({
     input: process.stdin,
     output: process.stdout,
@@ -869,16 +885,16 @@ export async function runServeCli(
     roots: args.roots ?? io.roots,
     allow: args.allow,
     readCache: args.readCache,
-    log: io.stderr,
+    log: say,
   });
 
   const releaseSignals = onStopSignals({
     first: (name, number) => {
-      io.stderr(`ae serve: ${name}; finishing what is claimed, starting nothing new\n`);
+      say(`ae serve: ${name}; finishing what is claimed, starting nothing new\n`);
       server.drain('signal', 128 + number);
     },
     again: (name) => {
-      io.stderr(`ae serve: ${name} again; asking the provider to stop at a safe point\n`);
+      say(`ae serve: ${name} again; asking the provider to stop at a safe point\n`);
       server.interrupt();
     },
   });
@@ -889,18 +905,29 @@ export async function runServeCli(
 
   const watchdog = setInterval(() => {
     if (process.ppid !== parentPid) {
-      io.stderr('ae serve: the parent process is gone\n');
+      // Stop first, report second: nothing about the report can delay the stop.
+      clearInterval(watchdog);
       server.drain('parent_gone', SERVE_EXIT.parentGone);
+      say('ae serve: the parent process is gone\n');
     }
   }, 1000);
 
   watchdog.unref();
 
+  let crashes = 0;
+
   const onCrash = (err: unknown): void => {
+    crashes += 1;
+    server.drain('internal', SERVE_EXIT.internal);
+
+    // A fault that repeats is reported a few times, not once per turn of the event loop.
+    if (crashes > MAX_CRASH_REPORTS) {
+      return;
+    }
+
     const message = err instanceof Error ? (err.stack ?? err.message) : String(err);
 
-    io.stderr(`ae serve: internal error; draining\n${message}\n`);
-    server.drain('internal', SERVE_EXIT.internal);
+    say(`ae serve: internal error; draining\n${message}\n`);
   };
 
   process.on('uncaughtException', onCrash);
@@ -914,6 +941,7 @@ export async function runServeCli(
     clearInterval(watchdog);
     process.removeListener('uncaughtException', onCrash);
     process.removeListener('unhandledRejection', onCrash);
+    process.stderr.removeListener('error', ignoreStderrFailure);
     releaseSignals();
   }
 }

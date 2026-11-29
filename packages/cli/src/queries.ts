@@ -5,14 +5,12 @@ import {
   type CommandView,
   type FoldDiagnostics,
   type OutputView,
-  type Safety,
   type SessionFact,
   type SurfaceCap,
   checkConservation,
   describeCommand,
   projectOutput,
   resolveCommandActions,
-  safetyOf,
 } from '@agentic-sdk/core';
 import type {
   ClaudeTranscriptAdapter,
@@ -87,13 +85,11 @@ export interface CommandParams {
   readonly command: string;
 }
 
-export type ActionWithSafety = ActionDescriptor & { readonly safety: Safety };
-
 export interface ExplainBody {
   readonly index: number;
   readonly command: CommandView;
   readonly output: OutputView;
-  readonly actions: readonly ActionWithSafety[];
+  readonly actions: readonly ActionDescriptor[];
 }
 
 export interface OutputParams extends CommandParams {
@@ -277,7 +273,7 @@ export function queryExplain(ctx: QueryContext, params: CommandParams): ExplainB
     index: resolved.index,
     command: view,
     output,
-    actions: actions.map((action) => ({ ...action, safety: safetyOf(action.effect) })),
+    actions,
   };
 }
 
