@@ -10,6 +10,7 @@
     "typecheck": "tsc -b --noEmit",
     "clean": "rm -rf packages/*/dist packages/*/*.tsbuildinfo",
     "test": "node scripts/test.mjs",
+    "mutants": "node scripts/mutants.mjs",
     "gen": "node scripts/gen-contract.mjs"
   },
   "devDependencies": {
