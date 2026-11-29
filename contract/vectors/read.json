@@ -1,7 +1,7 @@
 {
   "vectors": "agentic/1",
   "kind": "read",
-  "about": "What a client makes of a value from a server newer than itself. reads: the value after dropping properties the schema does not name, reading an unknown open-enum value as its x-agentic-unknown (or keeping it when that is null), and cutting a union member with an unknown discriminator down to its discriminator. A value marked x-agentic-verbatim is kept whole, unless the case says display: then it is a copy being read to show, and is read like anything else.",
+  "about": "What a client makes of a value from a server newer than itself. reads: the value after dropping properties the schema does not name, reading an unknown open-enum value as its x-agentic-unknown (or keeping it when that is null), and cutting a union member with an unknown discriminator down to its discriminator. A member the schema marks experimental or unstable is cut down the same way, and an unpromised value that is not a union member is kept whole, to show and never to act on. A value marked x-agentic-verbatim is kept whole, unless the case says display: then it is a copy being read to show, and is read like anything else.",
   "cases": [
     {
       "name": "a value this schema fully describes reads as itself",
@@ -10,16 +10,16 @@
       "reads": { "code": "not_found", "phase": "failed", "message": "Unknown stack: demo" }
     },
     {
-      "name": "an unknown error code is an internal error; the phase still says whether to retry",
+      "name": "an unknown error code is carried as it came; the phase still says whether the request started",
       "def": "WireError",
       "value": { "code": "rate_limited", "phase": "rejected", "message": "slow down", "retryAfterMs": 5000 },
-      "reads": { "code": "internal_error", "phase": "rejected", "message": "slow down" }
+      "reads": { "code": "rate_limited", "phase": "rejected", "message": "slow down" }
     },
     {
-      "name": "an unknown refusal reason is unsupported; it is still a refusal, and nothing changed",
+      "name": "an unknown refusal reason is carried as it came; it is still a refusal, and nothing changed",
       "def": "ExecuteResult",
       "value": { "outcome": "refused", "reason": "quota_exhausted", "detail": "try tomorrow", "quota": { "left": 0 } },
-      "reads": { "outcome": "refused", "reason": "unsupported", "detail": "try tomorrow" }
+      "reads": { "outcome": "refused", "reason": "quota_exhausted", "detail": "try tomorrow" }
     },
     {
       "name": "a kind of data this schema does not have is cut down to its kind",
@@ -104,7 +104,7 @@
       "name": "an error line from a newer server",
       "def": "Response",
       "value": { "schema": "agentic/1", "id": null, "ok": false, "error": { "code": "protocol_downgrade", "phase": "rejected", "message": "use agentic/2", "docs": "https://example.invalid" }, "server": "ae 9" },
-      "reads": { "schema": "agentic/1", "id": null, "ok": false, "error": { "code": "internal_error", "phase": "rejected", "message": "use agentic/2" } }
+      "reads": { "schema": "agentic/1", "id": null, "ok": false, "error": { "code": "protocol_downgrade", "phase": "rejected", "message": "use agentic/2" } }
     },
     {
       "name": "greased properties are unknown properties",
@@ -116,11 +116,17 @@
       "name": "an unavailable action with a reason from the future",
       "def": "ActionAvailability",
       "value": { "ok": false, "reason": "tenant_suspended", "until": "2027-01-01" },
-      "reads": { "ok": false, "reason": "unsupported" }
+      "reads": { "ok": false, "reason": "tenant_suspended" }
     },
-    {"name": "a continuation with a cause and evidence from the future", "def": "Lineage", "value": {"kind": "continuation", "of": "agent://claude/sess-cli-test-001", "cause": "compaction", "evidence": "telemetry", "confidence": 0.9}, "reads": {"kind": "continuation", "of": "agent://claude/sess-cli-test-001", "cause": "handoff", "evidence": "inferred"}},
+    {"name": "a union member this schema knows and does not promise is cut down like one it lacks", "def": "Lineage", "value": {"kind": "continuation", "of": "agent://claude/sess-cli-test-001", "cause": "compaction", "evidence": "telemetry", "confidence": 0.9}, "reads": {"kind": "continuation"}},
     {"name": "a ref is kept whole: what a newer server put in it goes back, even an op this schema lacks", "def": "EffectInvoke", "value": {"kind": "invoke", "ref": {"target": {"kind": "stack", "stack": "demo", "workspace": "blue"}, "op": {"op": "infra_import", "address": "aws_s3_bucket.logs"}, "stateVersion": 3, "lease": "bGVhc2U", "x-grease-1f2e": [1]}, "cliArgv": ["ae", "infra", "import", "demo"], "hint": "new"}, "reads": {"kind": "invoke", "ref": {"target": {"kind": "stack", "stack": "demo", "workspace": "blue"}, "op": {"op": "infra_import", "address": "aws_s3_bucket.logs"}, "stateVersion": 3, "lease": "bGVhc2U", "x-grease-1f2e": [1]}, "cliArgv": ["ae", "infra", "import", "demo"]}},
     {"name": "to show a ref a client reads a copy of it like anything else; the copy is never the one sent back", "def": "EffectInvoke", "display": true, "value": {"kind": "invoke", "ref": {"actionId": "infraImport", "subject": {"kind": "stack", "uri": "infra://stack/demo", "region": "us-east1"}, "target": {"kind": "stack", "stack": "demo", "workspace": "blue"}, "op": {"op": "infra_import", "address": "aws_s3_bucket.logs"}, "stateVersion": 3, "lease": "bGVhc2U", "x-grease-1f2e": [1]}, "cliArgv": ["ae", "infra", "import", "demo"], "hint": "new"}, "reads": {"kind": "invoke", "ref": {"actionId": "infraImport", "subject": {"kind": "stack", "uri": "infra://stack/demo"}, "target": {"kind": "stack", "stack": "demo"}, "op": {"op": "infra_import"}, "stateVersion": 3}, "cliArgv": ["ae", "infra", "import", "demo"]}},
-    {"name": "the same value read to act on: the ref inside is whole", "def": "EffectInvoke", "value": {"kind": "invoke", "ref": {"actionId": "infraImport", "subject": {"kind": "stack", "uri": "infra://stack/demo", "region": "us-east1"}, "target": {"kind": "stack", "stack": "demo", "workspace": "blue"}, "op": {"op": "infra_import", "address": "aws_s3_bucket.logs"}, "stateVersion": 3, "lease": "bGVhc2U", "x-grease-1f2e": [1]}, "cliArgv": ["ae", "infra", "import", "demo"], "hint": "new"}, "reads": {"kind": "invoke", "ref": {"actionId": "infraImport", "subject": {"kind": "stack", "uri": "infra://stack/demo", "region": "us-east1"}, "target": {"kind": "stack", "stack": "demo", "workspace": "blue"}, "op": {"op": "infra_import", "address": "aws_s3_bucket.logs"}, "stateVersion": 3, "lease": "bGVhc2U", "x-grease-1f2e": [1]}, "cliArgv": ["ae", "infra", "import", "demo"]}}
+    {"name": "the same value read to act on: the ref inside is whole", "def": "EffectInvoke", "value": {"kind": "invoke", "ref": {"actionId": "infraImport", "subject": {"kind": "stack", "uri": "infra://stack/demo", "region": "us-east1"}, "target": {"kind": "stack", "stack": "demo", "workspace": "blue"}, "op": {"op": "infra_import", "address": "aws_s3_bucket.logs"}, "stateVersion": 3, "lease": "bGVhc2U", "x-grease-1f2e": [1]}, "cliArgv": ["ae", "infra", "import", "demo"], "hint": "new"}, "reads": {"kind": "invoke", "ref": {"actionId": "infraImport", "subject": {"kind": "stack", "uri": "infra://stack/demo", "region": "us-east1"}, "target": {"kind": "stack", "stack": "demo", "workspace": "blue"}, "op": {"op": "infra_import", "address": "aws_s3_bucket.logs"}, "stateVersion": 3, "lease": "bGVhc2U", "x-grease-1f2e": [1]}, "cliArgv": ["ae", "infra", "import", "demo"]}},
+    {"name": "an unpromised member whose inside has changed shape reads the same: the kind and nothing else", "def": "Lineage", "value": {"kind": "fork", "of": {"session": "agent://claude/sess-1", "turnId": "u1", "itemId": "a2"}, "depth": 2}, "reads": {"kind": "fork"}},
+    {"name": "a session whose lineage is not promised is still a session", "def": "SessionFact", "value": {"uri": "agent://claude/sess-1/sub/agent-7", "harness": "claude", "nativeId": "agent-7", "title": {"text": "Explore", "source": "agent_name"}, "cwd": null, "lineage": {"kind": "subagent", "parent": {"session": "agent://claude/sess-1", "turnId": "u1", "itemId": "toolu_task"}, "agentId": "agent-7"}, "startedAtMs": null, "lastActivityAtMs": null, "turnCount": 1, "activeTurnCount": 1}, "reads": {"uri": "agent://claude/sess-1/sub/agent-7", "harness": "claude", "nativeId": "agent-7", "title": {"text": "Explore", "source": "agent_name"}, "cwd": null, "lineage": {"kind": "subagent"}, "startedAtMs": null, "lastActivityAtMs": null, "turnCount": 1, "activeTurnCount": 1}},
+    {"name": "an unpromised value that is not a union member is kept whole, whatever a newer server put in it", "def": "Diagnostics", "value": {"lines": 6, "slowest": {"file": "a.jsonl", "ms": 12.5}, "note": "folded twice"}, "reads": {"lines": 6, "slowest": {"file": "a.jsonl", "ms": 12.5}, "note": "folded twice"}},
+    {"name": "a sealed ref is kept whole: a narrowing property this schema lacks goes back with its seal", "def": "EffectInvoke", "value": {"kind": "invoke", "ref": {"actionId": "infraRevert", "subject": {"kind": "stack", "uri": "infra://stack/demo"}, "target": {"kind": "stack", "stack": "demo"}, "op": {"op": "infra_revert", "targetRevision": 1, "only": ["aws_s3_bucket.logs"]}, "stateVersion": 2, "argsHash": "0a1b2c3d", "seal": "ae1:0000000000000000000000000000000000000000000000000000000000000000"}}, "reads": {"kind": "invoke", "ref": {"actionId": "infraRevert", "subject": {"kind": "stack", "uri": "infra://stack/demo"}, "target": {"kind": "stack", "stack": "demo"}, "op": {"op": "infra_revert", "targetRevision": 1, "only": ["aws_s3_bucket.logs"]}, "stateVersion": 2, "argsHash": "0a1b2c3d", "seal": "ae1:0000000000000000000000000000000000000000000000000000000000000000"}}},
+    {"name": "the copy read to show a sealed ref has lost the narrowing: sent back, its seal would not hold", "def": "EffectInvoke", "display": true, "value": {"kind": "invoke", "ref": {"actionId": "infraRevert", "subject": {"kind": "stack", "uri": "infra://stack/demo"}, "target": {"kind": "stack", "stack": "demo"}, "op": {"op": "infra_revert", "targetRevision": 1, "only": ["aws_s3_bucket.logs"]}, "stateVersion": 2, "argsHash": "0a1b2c3d", "seal": "ae1:0000000000000000000000000000000000000000000000000000000000000000"}}, "reads": {"kind": "invoke", "ref": {"actionId": "infraRevert", "subject": {"kind": "stack", "uri": "infra://stack/demo"}, "target": {"kind": "stack", "stack": "demo"}, "op": {"op": "infra_revert", "targetRevision": 1}, "stateVersion": 2, "argsHash": "0a1b2c3d", "seal": "ae1:0000000000000000000000000000000000000000000000000000000000000000"}}},
+    {"name": "a count that is null stays null: not known is not zero", "def": "TokenUsage", "value": {"inputTokens": 120, "outputTokens": 48, "cacheReadTokens": null, "cacheWriteTokens": null, "thinkingTokens": 9}, "reads": {"inputTokens": 120, "outputTokens": 48, "cacheReadTokens": null, "cacheWriteTokens": null}}
   ]
 }

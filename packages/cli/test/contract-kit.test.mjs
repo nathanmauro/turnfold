@@ -72,8 +72,6 @@ function readResponse(response, method, opts = {}) {
   return read;
 }
 
-const readToCompare = (response, method) => readResponse(response, method, { forDisplay: true });
-
 /** Every ref a value carries, wherever it is. */
 function refsIn(value) {
   if (Array.isArray(value)) {
@@ -87,6 +85,51 @@ function refsIn(value) {
   const own = value.kind === 'invoke' && value.ref ? [value.ref] : [];
 
   return [...own, ...Object.values(value).flatMap(refsIn)];
+}
+
+/**
+ * What a client of a greased server compares: the copy it reads to show, refs included,
+ * without their seals. A greased server seals over its grease, so its seals are its own.
+ */
+function readToCompare(response, method) {
+  const read = readResponse(response, method, { forDisplay: true });
+
+  for (const ref of refsIn(read)) {
+    delete ref.seal;
+  }
+
+  return read;
+}
+
+/**
+ * Where `read` is not `sent`: each place the reader cut a union member down to its
+ * discriminator, as `discriminator=value`. Anything else it changed fails the test.
+ */
+function cutDown(sent, read, path = '') {
+  if (Array.isArray(sent) && Array.isArray(read) && sent.length === read.length) {
+    return sent.flatMap((entry, index) => cutDown(entry, read[index], `${path}/${index}`));
+  }
+
+  const objects = [sent, read].every(
+    (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
+  );
+
+  if (!objects) {
+    assert.deepEqual(read, sent, path);
+
+    return [];
+  }
+
+  const [only, ...others] = Object.keys(read);
+  const isCut = others.length === 0 && Object.keys(sent).length > 1 && read[only] === sent[only];
+
+  if (isCut) {
+    return [`${only}=${read[only]}`];
+  }
+
+  assert.deepEqual(Object.keys(read), Object.keys(sent), path);
+
+  return Object.keys(sent).flatMap((key) => cutDown(sent[key], read[key], `${path}/${key}`));
 }
 
 function hasGrease(value) {
@@ -227,10 +270,21 @@ test('the coverage gate: a stable shape must be produced, an experimental one sh
   assert.deepEqual(gaps(names, []).unshown, experimental);
 });
 
-test('reading a response this build fully knows gives it back unchanged', () => {
+test('reading a response this build fully knows changes only what the contract does not promise', () => {
+  const cuts = new Set();
+
   for (const { response, method } of recordedExchanges()) {
-    assert.deepEqual(readResponse(response, method), response);
+    const read = readResponse(response, method);
+
+    cutDown(response, read).forEach((cut) => cuts.add(cut));
+
+    // Reading settles, and what it leaves is still a response.
+    assert.deepEqual(readResponse(read, method), read);
+    assert.deepEqual(checkContract('Response', read), []);
   }
+
+  // The one unpromised shape the server produces today: a subagent's lineage keeps its kind.
+  assert.deepEqual([...cuts], ['kind=subagent']);
 });
 
 test('grease adds what the schema lacks, and a reader never sees it', () => {
@@ -247,7 +301,10 @@ test('grease adds what the schema lacks, and a reader never sees it', () => {
     assert.deepEqual(checkContract(def, oily), []);
     assert.notDeepEqual(checkContract(def, oily, { strict: true }), []);
     assert.deepEqual(stripGrease(oily), plain);
-    assert.deepEqual(readContract(def, oily, { forDisplay: true }), plain);
+    assert.deepEqual(
+      readContract(def, oily, { forDisplay: true }),
+      readContract(def, plain, { forDisplay: true })
+    );
 
     // A ref is the one thing a reader leaves as it came, grease and all: it goes back.
     const kept = refsIn(readContract(def, oily));

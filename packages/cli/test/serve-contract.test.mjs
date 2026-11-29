@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { resolveInfraActions } from '../../core/dist/index.js';
-import { createAuthority } from '../../node/dist/index.js';
+import { createAuthority, sealActions } from '../../node/dist/index.js';
 import { fakeProvider, readLive, writeSpec } from '../../node/test/helpers/fake-provider.mjs';
 import { serve } from '../dist/cli.js';
 import { createFixtureRoot } from './helpers/fixture-root.mjs';
@@ -206,6 +206,9 @@ test('every error says whether the request started', async (t) => {
   }
 });
 
+// Room for what a stack offers next, sealed refs and all, and for nothing as long as a plan.
+const NARROW_BYTES = 4096;
+
 test('an execute result too large to send loses its data, never its token or its receipt', async (t) => {
   const files = Object.fromEntries(
     Array.from({ length: 300 }, (_, index) => [`file-${String(index).padStart(3, '0')}.txt`, 'x'])
@@ -216,14 +219,14 @@ test('an execute result too large to send loses its data, never its token or its
   const narrow = inProcess(serve, {
     authority: world.authority,
     allow: ['infra_apply'],
-    limits: { maxResponseBytes: 2048 },
+    limits: { maxResponseBytes: NARROW_BYTES },
   });
 
   const planned = await wide.send('execute', { ref: makeRef({ op: 'infra_plan' }) });
   const plan = planned.result.data;
 
   assert.equal(plan.changes.length, 300);
-  assert.ok(Buffer.byteLength(JSON.stringify(planned)) > 2048);
+  assert.ok(Buffer.byteLength(JSON.stringify(planned)) > NARROW_BYTES);
 
   // A read that does not fit says so. There is nothing else in it to lose.
   const slimPlan = await narrow.execute(makeRef({ op: 'infra_plan' }));
@@ -246,6 +249,9 @@ test('an execute result too large to send loses its data, never its token or its
   assert.equal(asked.dataOmitted, true);
   assert.equal('data' in asked, false);
   assert.equal(typeof asked.confirmToken, 'string');
+
+  // It still names the plan the token is bound to, so the plan can be read and compared.
+  assert.equal(asked.planHash, plan.planHash);
 
   // And the apply keeps its receipt: the caller always learns what was claimed.
   const applied = await narrow.execute(makeRef(op, plan.stateVersion, asked.confirmToken));
@@ -338,10 +344,10 @@ test('a client that never builds a ref: it sends back the one an action carried'
   const actions = planned.actions;
   const apply = actions.find((action) => action.id === 'infraApply');
 
-  // What the server issues is what a holder of the plan alone would resolve.
+  // What the server issues is what a holder of the plan alone would resolve, sealed.
   const runtime = new Set(['infra_plan', 'infra_apply', 'infra_drift']);
 
-  assert.deepEqual(actions, resolveInfraActions(planned.data, { runtime }));
+  assert.deepEqual(actions, sealActions(resolveInfraActions(planned.data, { runtime })));
 
   // The ref comes back as it arrived.
   const ref = apply.effect.ref;

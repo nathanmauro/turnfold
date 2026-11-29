@@ -38,6 +38,7 @@ import threading
 
 MAX_SAFE = 9007199254740991
 REF_PREFIX = "#/$defs/"
+UNPROMISED = ("experimental", "unstable")
 ROOT_MARK = "@ROOT@"
 TRANSCRIPT_TIMEOUT_S = 180
 
@@ -167,6 +168,11 @@ class Contract:
 
         return node
 
+    @staticmethod
+    def unpromised(node):
+        """Whether `node` is a shape whose contents the contract does not promise."""
+        return node.get("x-agentic-stability") in UNPROMISED
+
     def result_def(self, method):
         row = self.meta["methods"].get(method)
 
@@ -234,6 +240,12 @@ class Contract:
                 found.append((path, "must be %s, not %s" % (" or ".join(allowed), actual)))
 
                 return
+
+        # A client looks no further into a value it sends back or one it was promised
+        # nothing about. A union has already matched an unpromised member by its
+        # discriminator, so its JSON type and its discriminator are what was checked.
+        if not strict and (node.get("x-agentic-verbatim") is True or self.unpromised(node)):
+            return
 
         if "const" in node and not same(node["const"], value):
             found.append((path, "must be %s" % json.dumps(node["const"])))
@@ -341,12 +353,12 @@ class Contract:
             return value
 
         if "oneOf" in node:
-            choice = self.choose(node, value)
+            return self._read_union(node, value, display)
 
-            if choice[0] == "member":
-                return self._read(choice[1], value, display)
-
-            return {choice[1]: choice[2]} if choice[0] == "unknown" else value
+        # Promised nothing about, and no union to cut it down in: it comes out whole, to
+        # show and never to act on.
+        if self.unpromised(node):
+            return value
 
         if isinstance(value, str):
             known = node.get("x-agentic-known")
@@ -380,6 +392,25 @@ class Contract:
                 read[key] = self._read(entry_schema, entry, display)
 
         return read
+
+    def _read_union(self, union, value, display):
+        choice = self.choose(union, value)
+
+        if choice[0] == "unknown":
+            return {choice[1]: choice[2]}
+
+        if choice[0] == "none":
+            return value
+
+        discriminator = union.get("x-agentic-discriminator")
+        member = self.resolve(choice[1])
+
+        # Known by name and promised nothing about: read like a member this file lacks.
+        # What is inside one may have changed by the time a newer server sends it.
+        if self.unpromised(member) and discriminator is not None:
+            return {discriminator: value[discriminator]}
+
+        return self._read(choice[1], value, display)
 
     def read_response(self, response, method, display=False):
         """A response line as a client reads it: the envelope, then the result by method."""
@@ -484,6 +515,24 @@ def materialize(fixture):
                     handle.write(data.replace(ROOT_MARK.encode(), root.encode()))
 
     return root
+
+
+def drop_seals(value):
+    """Takes the seal off every ref in a copy that is only compared.
+
+    A greased server seals over its grease, so its seals are not the recorded ones.
+    """
+    if isinstance(value, list):
+        for entry in value:
+            drop_seals(entry)
+    elif isinstance(value, dict):
+        ref = value.get("ref")
+
+        if value.get("kind") == "invoke" and isinstance(ref, dict):
+            ref.pop("seal", None)
+
+        for entry in value.values():
+            drop_seals(entry)
 
 
 def load_transcript(path):
@@ -612,6 +661,9 @@ class Replay:
         if not self.options.exact:
             response = self.contract.read_response(response, method, display=True)
             expected = self.contract.read_response(expected, method, display=True)
+
+            drop_seals(response)
+            drop_seals(expected)
 
         for path in step.get("ignore", []):
             pointer_delete(response, path)

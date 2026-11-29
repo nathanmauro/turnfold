@@ -378,6 +378,7 @@ export async function runTranscript(transcript, opts = {}) {
 // The scenarios. Each `recv` here is a slot: recording fills it with what the server said.
 
 const SESSION = 'sess-cli-test-001';
+const SUBAGENT = `agent://claude/${SESSION}/sub/sub1`;
 
 /** What `hello` reports about one process and one build, not about the contract. */
 const HELLO_IGNORE = [
@@ -414,6 +415,9 @@ const execute = (id, ref) => ({ id, method: 'execute', params: { ref } });
 
 // A plan names the machine and the moment it was made on; an apply names the plan.
 const PLAN_IGNORE = ['/result/data/id', '/result/data/planHash'];
+
+// A refusal names the plan it is about beside the plan itself, and its token is new each time.
+const REFUSAL_IGNORE = [...PLAN_IGNORE, '/result/planHash', '/result/confirmToken'];
 const PLACEHOLDER_HASH = 'sha256:'.padEnd(71, '0');
 
 const CREATED_AT = '/result/status/stack/createdAtMs';
@@ -428,18 +432,19 @@ const action = (index) => `/result/actions/${index}/effect/ref`;
 /** An issued ref with the confirm token added: the one thing a client adds to one. */
 const confirming = (name) => ({ '/params/ref': name, '/params/ref/confirmToken': 'token' });
 
-// Where `ae infra apply` and `ae infra revert` carry the plan hash on their command lines.
+// Where `ae infra apply` carries the plan hash on its command line.
 const APPLY_HASH_ARG = 5;
-const REVERT_HASH_ARG = 9;
 
 /**
- * An action that names a plan differs between recordings wherever the plan's hash shows:
- * in its op, in the tag made from the op, and in its command line.
+ * The apply a result offers names a plan, so it differs between recordings wherever the
+ * plan's hash shows: in its op, in the tag and the seal made from the op, and in its command
+ * line. A revert names only a revision, and is the same ref every time.
  */
-const boundIgnore = (index, hashName, argvIndex) => [
-  `/result/actions/${index}/effect/ref/op/${hashName}`,
+const applyIgnore = (index) => [
+  `/result/actions/${index}/effect/ref/op/planHash`,
   `/result/actions/${index}/effect/ref/argsHash`,
-  `/result/actions/${index}/effect/cliArgv/${argvIndex}`,
+  `/result/actions/${index}/effect/ref/seal`,
+  `/result/actions/${index}/effect/cliArgv/${APPLY_HASH_ARG}`,
 ];
 
 const revisionIgnore = (index) =>
@@ -488,6 +493,19 @@ const SCENARIOS = [
         },
       },
       recv(),
+      // A subagent's session is named by its uri, as a command of it or a handle says it.
+      {
+        send: { id: 10, method: 'commands', params: { session: SUBAGENT } },
+      },
+      recv(),
+      // An index counts in the session that ran the command: this is the subagent's first.
+      { send: { id: 11, method: 'explain', params: { session: SUBAGENT, command: '1' } } },
+      recv(),
+      // = names exactly the id the server handed out, which a handle carries as itemId.
+      {
+        send: { id: 12, method: 'output', params: { session: SESSION, command: '=toolu_cmd1' } },
+      },
+      recv(),
       { close: true },
       { exit: 0 },
     ],
@@ -528,6 +546,18 @@ const SCENARIOS = [
         send: { id: 'uri-2', method: 'commands', params: { session: 'agent://claude/sess-cli' } },
       },
       recv(),
+      // = is the whole id or nothing: what would do as a prefix does not do here.
+      {
+        send: {
+          id: 'exact-1',
+          method: 'explain',
+          params: { session: SESSION, command: '=toolu_cmd' },
+        },
+      },
+      recv(),
+      // An index counts the session's own commands: its subagent's are not the fifth.
+      { send: { id: 'index-1', method: 'explain', params: { session: SESSION, command: '5' } } },
+      recv(),
       { send: { id: 11, method: 'hello' } },
       recv({ ignore: HELLO_IGNORE }),
       { close: true },
@@ -554,6 +584,9 @@ const SCENARIOS = [
       },
       recv(),
       { send: execute(5, { ...stackRef({ op: 'infra_plan' }), op: { op: 'infra_teleport' } }) },
+      recv(),
+      // A seal is the server's to write. One it could not have made is refused unread.
+      { send: execute(6, { ...stackRef({ op: 'infra_plan' }), seal: 'made-up-by-a-client' }) },
       recv(),
       { close: true },
       { exit: 0 },
@@ -643,18 +676,26 @@ const SCENARIOS = [
       // The plan comes back with the ref that applies exactly it.
       { send: execute(3, ISSUED), use: { '/params/ref': 'planRef' } },
       recv({
-        ignore: [...PLAN_IGNORE, ...boundIgnore(1, 'planHash', APPLY_HASH_ARG)],
-        capture: { planHash: '/result/data/planHash', applyRef: action(1) },
+        ignore: [...PLAN_IGNORE, ...applyIgnore(1)],
+        capture: {
+          planHash: '/result/data/planHash',
+          applyRef: action(1),
+          applyOp: `${action(1)}/op`,
+        },
       }),
+
+      // A ref that was issued and comes back as something else is not a request. Here the
+      // plan's ref carries the apply's op: the seal no longer holds, and nothing runs.
+      {
+        send: execute('swapped', ISSUED),
+        use: { '/params/ref': 'planRef', '/params/ref/op': 'applyOp' },
+      },
+      recv(),
 
       // Without the token: refused, with the plan to review and the token to send back.
       { send: execute(4, ISSUED), use: { '/params/ref': 'applyRef' } },
       recv({
-        ignore: [
-          ...PLAN_IGNORE,
-          '/result/confirmToken',
-          ...boundIgnore(1, 'planHash', APPLY_HASH_ARG),
-        ],
+        ignore: [...REFUSAL_IGNORE, ...applyIgnore(1)],
         capture: { token: '/result/confirmToken' },
       }),
 
@@ -672,11 +713,7 @@ const SCENARIOS = [
       // Asked again, since any token presented or minted replaces the one before it.
       { send: execute('ask-again', ISSUED), use: { '/params/ref': 'applyRef' } },
       recv({
-        ignore: [
-          ...PLAN_IGNORE,
-          '/result/confirmToken',
-          ...boundIgnore(1, 'planHash', APPLY_HASH_ARG),
-        ],
+        ignore: [...REFUSAL_IGNORE, ...applyIgnore(1)],
         capture: { token: '/result/confirmToken' },
       }),
 
@@ -702,17 +739,13 @@ const SCENARIOS = [
 
       { send: execute(8, ISSUED), use: { '/params/ref': 'planRef' } },
       recv({
-        ignore: [...PLAN_IGNORE, ...boundIgnore(1, 'planHash', APPLY_HASH_ARG)],
+        ignore: [...PLAN_IGNORE, ...applyIgnore(1)],
         capture: { applyRef: action(1) },
       }),
 
       { send: execute(9, ISSUED), use: { '/params/ref': 'applyRef' } },
       recv({
-        ignore: [
-          ...PLAN_IGNORE,
-          '/result/confirmToken',
-          ...boundIgnore(1, 'planHash', APPLY_HASH_ARG),
-        ],
+        ignore: [...REFUSAL_IGNORE, ...applyIgnore(1)],
         capture: { token: '/result/confirmToken' },
       }),
 
@@ -723,18 +756,16 @@ const SCENARIOS = [
         capture: { revertRef: action(1) },
       }),
 
-      // Revert converges the stack on the spec of revision 1. It is gated like an apply: the
-      // refusal shows the plan and issues the revert that names it.
-      { send: execute(11, ISSUED), use: { '/params/ref': 'revertRef' } },
-      recv({
-        ignore: [
-          ...PLAN_IGNORE,
-          '/result/confirmToken',
-          ...boundIgnore(1, 'inversePlanHash', REVERT_HASH_ARG),
-        ],
-        capture: { token: '/result/confirmToken', revertRef: action(1) },
-      }),
+      // What a revert to revision 1 would do can be read first, without asking for it.
+      { send: execute('preview', stackRef({ op: 'infra_plan', targetRevision: 1 })) },
+      recv({ ignore: PLAN_IGNORE }),
 
+      // Revert converges the stack on the spec of revision 1. It is gated like an apply: the
+      // refusal shows the plan, names it, and carries the token that is bound to it.
+      { send: execute(11, ISSUED), use: { '/params/ref': 'revertRef' } },
+      recv({ ignore: REFUSAL_IGNORE, capture: { token: '/result/confirmToken' } }),
+
+      // The same ref again with the token: that is the whole of confirming, for any op.
       { send: execute(12, ISSUED), use: confirming('revertRef') },
       recv({ ignore: [...PLAN_IGNORE, '/result/receipt/planHash'] }),
 
@@ -767,7 +798,7 @@ const SCENARIOS = [
     steps: [
       { send: execute(1, stackRef({ op: 'infra_plan' }, 0, 'broken')) },
       recv({
-        ignore: [...PLAN_IGNORE, ...boundIgnore(1, 'planHash', APPLY_HASH_ARG)],
+        ignore: [...PLAN_IGNORE, ...applyIgnore(1)],
         capture: { planHash: '/result/data/planHash' },
       }),
 
@@ -776,11 +807,7 @@ const SCENARIOS = [
         use: { '/params/ref/op/planHash': 'planHash' },
       },
       recv({
-        ignore: [
-          ...PLAN_IGNORE,
-          '/result/confirmToken',
-          ...boundIgnore(1, 'planHash', APPLY_HASH_ARG),
-        ],
+        ignore: [...REFUSAL_IGNORE, ...applyIgnore(1)],
         capture: { token: '/result/confirmToken' },
       }),
 
