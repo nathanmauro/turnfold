@@ -1,0 +1,56 @@
+name: release
+
+# A tag v<version> publishes the three packages at that version, with npm provenance. npm
+# trusts this workflow by OIDC (a trusted publisher on each package), so there is no token.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment: npm
+    steps:
+      - uses: actions/checkout@v5
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: pnpm
+          registry-url: https://registry.npmjs.org
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_wrapper: false
+
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - run: pnpm test
+
+      - name: The tag names the version every package carries
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          for pkg in core node cli; do
+            version="$(node -p "require('./packages/$pkg/package.json').version")"
+            test "$version" = "$tag" || { echo "$pkg is $version, tag is $tag"; exit 1; }
+          done
+
+      # pnpm pack writes workspace:* as the real version; npm publish would ship it as written.
+      - name: Pack
+        run: |
+          mkdir -p dist-tarballs
+          for pkg in core node cli; do
+            pnpm -C "packages/$pkg" pack --pack-destination "$PWD/dist-tarballs"
+          done
+
+      # Trusted publishing needs npm 11.5 or later. Dependencies go out before what needs them.
+      - name: Publish
+        run: |
+          npm install -g npm@latest
+          version="${GITHUB_REF_NAME#v}"
+          for pkg in core node cli; do
+            npm publish "dist-tarballs/agentic-sdk-$pkg-$version.tgz" --access public --provenance
+          done
