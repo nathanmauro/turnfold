@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0 (unreleased)
+## 0.1.0 (2026-11-29)
 
 The first release. Contract `agentic/1`, revision 1, digest `sha256:d9114f2b`.
 
