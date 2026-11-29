@@ -13,7 +13,7 @@ import type { CliIo } from './cli.js';
 export const SCHEMA_USAGE = [
   '  ae schema              print the JSON Schema for agentic/1, byte for byte',
   '  ae schema --digest     print its sha256, as hello reports it',
-  '  ae schema --revision   print its revision (0: a draft, not yet frozen)',
+  '  ae schema --revision   print its revision (from 1 on, a revision only adds to the last)',
 ];
 
 export function runSchemaCli(argv: readonly string[], io: CliIo): number {

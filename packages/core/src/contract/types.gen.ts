@@ -834,7 +834,7 @@ export type WireLimits = {
 export type WireContract = {
   /** The $id of the schema. */
   readonly id: string;
-  /** Bumped by every additive change. 0: the contract is a draft and is not frozen. */
+  /** 1 is the first frozen revision. Every later revision only adds to the one before it. */
   readonly revision: number;
   /** sha256 of the schema file the server was built with, as ae schema --digest prints it. */
   readonly digest: string;

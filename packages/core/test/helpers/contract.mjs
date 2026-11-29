@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import {
   CONTRACT_DOCUMENTS,
   CONTRACT_METHODS,
@@ -13,6 +15,18 @@ import {
 
 /** Names of the definitions that validated something, for the coverage gate. */
 export const visited = new Set();
+
+// Test files run in separate processes, so each leaves what it visited where the gate
+// (`scripts/contract-coverage.mjs`) can add them up. Only values real code produced come
+// through here: a hand-written value proves nothing about the code.
+const coverageDir = process.env['AGENTIC_CONTRACT_COVERAGE'];
+
+if (coverageDir) {
+  process.on('exit', () => {
+    mkdirSync(coverageDir, { recursive: true });
+    writeFileSync(join(coverageDir, `${process.pid}.json`), JSON.stringify([...visited].sort()));
+  });
+}
 
 export function assertConforms(def, value, what = def) {
   const issues = checkContract(def, value, { strict: true, onVisit: (name) => visited.add(name) });

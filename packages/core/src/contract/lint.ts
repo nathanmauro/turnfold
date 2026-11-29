@@ -333,9 +333,23 @@ class Linter {
     const members = node['oneOf'];
     const discriminator = node['x-agentic-discriminator'];
 
+    const carried = ['oneOf', 'description', 'x-agentic-discriminator', 'x-agentic-closed'];
+
     for (const key of Object.keys(node)) {
-      if (!['oneOf', 'description', 'x-agentic-discriminator'].includes(key)) {
+      if (!carried.includes(key)) {
         this.add(`${path}/${key}`, 'a union carries only its members and its discriminator');
+      }
+    }
+
+    // A union chosen by JSON type is closed already: there is no way to mark a new member.
+    if ('x-agentic-closed' in node) {
+      const says = node['x-agentic-closed'];
+
+      if (typeof says !== 'string' || says === '' || typeof discriminator !== 'string') {
+        this.add(
+          `${path}/x-agentic-closed`,
+          'says why a union with a discriminator can never gain a member'
+        );
       }
     }
 

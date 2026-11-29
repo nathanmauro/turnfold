@@ -8,6 +8,7 @@ import {
   validateContract,
 } from './validate.js';
 
+export * from './compat.js';
 export * from './grease.js';
 export * from './lint.js';
 export * from './read.js';
@@ -51,7 +52,7 @@ const META = CONTRACT_SCHEMA['x-agentic'] as ContractMeta;
 
 export const CONTRACT_ID = String(CONTRACT_SCHEMA['$id']);
 
-/** 0 while the contract is a draft. Bumped by every additive change once it is frozen. */
+/** 1 is the first frozen revision. Every change after it is an addition and bumps this. */
 export const CONTRACT_REVISION: number = META.revision;
 
 export const CONTRACT_METHODS = META.methods;

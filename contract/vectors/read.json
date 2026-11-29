@@ -117,6 +117,7 @@
       "def": "ActionAvailability",
       "value": { "ok": false, "reason": "tenant_suspended", "until": "2027-01-01" },
       "reads": { "ok": false, "reason": "unsupported" }
-    }
+    },
+    {"name": "a continuation with a cause and evidence from the future", "def": "Lineage", "value": {"kind": "continuation", "of": "agent://claude/sess-cli-test-001", "cause": "compaction", "evidence": "telemetry", "confidence": 0.9}, "reads": {"kind": "continuation", "of": "agent://claude/sess-cli-test-001", "cause": "handoff", "evidence": "inferred"}}
   ]
 }

@@ -9,7 +9,7 @@
     "build": "node scripts/gen-contract.mjs && tsc -b",
     "typecheck": "tsc -b --noEmit",
     "clean": "rm -rf packages/*/dist packages/*/*.tsbuildinfo",
-    "test": "node --test --test-timeout=120000 packages/core/test/*.test.mjs packages/node/test/*.test.mjs packages/cli/test/*.test.mjs",
+    "test": "node scripts/test.mjs",
     "gen": "node scripts/gen-contract.mjs"
   },
   "devDependencies": {

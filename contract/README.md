@@ -7,6 +7,7 @@ from these files alone to prove it.
 | Path                    | What it is                                                                |
 | :---------------------- | :------------------------------------------------------------------------ |
 | `agentic-1.schema.json` | The contract. One JSON Schema file, hand-kept; the code is held to it.    |
+| `frozen/`               | Every frozen revision, byte for byte. The schema only ever adds to these. |
 | `vectors/validate.json` | Values, and whether a tolerant client and a strict server accept them.    |
 | `vectors/read.json`     | Values from a newer server, and what a client of this schema reads.       |
 | `transcripts/*.ndjson`  | Conversations recorded from the real binary, replayable against a server. |
@@ -17,6 +18,15 @@ from these files alone to prove it.
 python3 contract/kit/replay.py --ae "node packages/cli/dist/cli.js"             # exact
 python3 contract/kit/replay.py --ae "node packages/cli/dist/cli.js" --grease 7  # as a client reads
 ```
+
+## What may change
+
+Revision 1 is frozen. A later revision is the one before it plus additions: a new definition, a
+new optional property, a new value of an open enum (`x-agentic-known`), a new member of an open
+union, a new method or op. Nothing is removed or renamed, and no type, bound, pattern, closed
+enum or closed union (`x-agentic-closed`) changes. A definition marked
+`x-agentic-stability: experimental` is the exception: nothing produces it yet, and it may change
+until the mark is dropped. `hello.contract.revision` says which revision a server speaks.
 
 ## Writing a client
 

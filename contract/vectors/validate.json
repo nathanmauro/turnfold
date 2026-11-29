@@ -368,6 +368,27 @@
       "tolerant": false,
       "strict": false,
       "at": "/params/ref/stateVersion"
-    }
+    },
+
+    {"name": "a subagent's lineage names the item that spawned it", "def": "Lineage", "value": {"kind": "subagent", "parent": {"session": "agent://claude/sess-cli-test-001", "turnId": "u1", "itemId": "toolu_task"}, "agentId": "sub1"}, "tolerant": true, "strict": true},
+    {"name": "a fork names the session it left", "def": "Lineage", "value": {"kind": "fork", "of": "agent://claude/sess-cli-test-001", "inheritedThroughItemId": "a2"}, "tolerant": true, "strict": true},
+    {"name": "a continuation says why and how it is known", "def": "Lineage", "value": {"kind": "continuation", "of": "agent://claude/sess-cli-test-001", "cause": "clear", "evidence": "hook"}, "tolerant": true, "strict": true},
+    {"name": "a command waiting for a person", "def": "CommandPhase", "value": {"phase": "awaiting_approval"}, "tolerant": true, "strict": true},
+    {"name": "a ref that sends text to a slot, bound to the session expected there", "def": "ActionRef", "value": {"actionId": "send", "subject": {"kind": "session", "uri": "agent://claude/sess-cli-test-001"}, "target": {"kind": "slot", "slot": "herdr://main@3/t2ky", "expectSession": "agent://claude/sess-cli-test-001", "epoch": 4}, "op": {"op": "send", "text": "continue"}, "stateVersion": 0, "argsHash": ""}, "tolerant": true, "strict": true},
+    {"name": "an op that interrupts", "def": "Op", "value": {"op": "interrupt"}, "tolerant": true, "strict": true},
+    {"name": "an approval is bound to the prompt it answers", "def": "Op", "value": {"op": "approve", "optionId": "allow_once", "approvalItemId": "toolu_cmd9", "promptHash": "sha256:9f86d081884c7d659a2feaa0c55ad015"}, "tolerant": true, "strict": true},
+    {"name": "an op that resumes", "def": "Op", "value": {"op": "resume"}, "tolerant": true, "strict": true},
+    {"name": "a fork may name the turn to fork from", "def": "Op", "value": {"op": "fork", "fromTurnId": "u1"}, "tolerant": true, "strict": true},
+    {"name": "an op that diffs", "def": "Op", "value": {"op": "diff"}, "tolerant": true, "strict": true},
+    {"name": "a target that is a session", "def": "InvokeTarget", "value": {"kind": "session", "session": "agent://claude/sess-cli-test-001"}, "tolerant": true, "strict": true},
+    {"name": "an effect that opens a file at a line", "def": "ActionEffect", "value": {"kind": "open_location", "path": "/Users/dev/app/src/main.ts", "line": 42}, "tolerant": true, "strict": true},
+    {"name": "an effect that navigates, with text to copy where it cannot", "def": "ActionEffect", "value": {"kind": "navigate", "target": "agent://claude/sess-cli-test-001#item=toolu_cmd1", "fallbackCopyText": "agent://claude/sess-cli-test-001#item=toolu_cmd1"}, "tolerant": true, "strict": true},
+    {"name": "a receipt for text that was queued", "def": "Receipt", "value": {"kind": "send", "status": "queued", "sendId": "send-1"}, "tolerant": true, "strict": true},
+    {"name": "what ae infra init --json prints, without its schema property", "def": "InfraInitResult", "value": {"stack": {"stack": "demo", "provider": "terraform", "specRoot": "/Users/dev/app/infra", "createdAtMs": 1795925578396}}, "tolerant": true, "strict": true},
+    {"name": "a slot uri names a workspace and a pane", "def": "InvokeTarget", "value": {"kind": "slot", "slot": "herdr://main", "expectSession": "agent://claude/sess-cli-test-001", "epoch": 4}, "tolerant": false, "strict": false, "at": "/slot"},
+    {"name": "a line number starts at 1", "def": "ActionEffect", "value": {"kind": "open_location", "path": "/Users/dev/app/src/main.ts", "line": 0}, "tolerant": false, "strict": false, "at": "/line"},
+    {"name":"an action that asks the authority to apply a plan: the ref is sent back as it stands","def":"ActionDescriptor","value":{"id":"infraApply","label":"Apply demo (+1 ~0 -0)","subject":{"kind":"stack","uri":"infra://stack/demo"},"availability":{"ok":true},"effect":{"kind":"invoke","ref":{"actionId":"infraApply","subject":{"kind":"stack","uri":"infra://stack/demo"},"target":{"kind":"stack","stack":"demo"},"op":{"op":"infra_apply","planHash":"hmac-sha256:dfd02b279de323f0cb3a24e750db1bae72269d2cac1548f1a15a6c0ab2ee14d6"},"stateVersion":0,"argsHash":"1a860919"},"cliArgv":["ae","infra","apply","demo","--plan","hmac-sha256:dfd02b279de323f0cb3a24e750db1bae72269d2cac1548f1a15a6c0ab2ee14d6","--at","0"]},"safety":{"readOnly":false,"destructive":true,"idempotent":false,"requiresConfirmation":true,"sideEffect":"process_exec"}},"tolerant":true,"strict":true},
+    {"name": "a closed union never gains a member: an outcome this schema lacks is not a result", "def": "ExecuteResult", "value": {"outcome": "pending"}, "tolerant": false, "strict": false, "at": "/outcome"},
+    {"name": "an open union may have gained one: a phase this schema lacks passes a client", "def": "CommandPhase", "value": {"phase": "queued", "position": 3}, "tolerant": true, "strict": false, "at": "/phase"}
   ]
 }

@@ -426,7 +426,7 @@ const SCENARIOS = [
     steps: [
       { send: { id: 1, method: 'hello', params: { schema: 'agentic/1' } } },
       recv({ ignore: HELLO_IGNORE }),
-      { send: { id: 2, method: 'sessions' } },
+      { send: { id: 2, method: 'sessions', params: { limit: 5, project: 'dev-app' } } },
       recv({ ignore: ['/result/sessions/0/sizeBytes'] }),
       { send: { id: 3, method: 'commands', params: { session: SESSION, subagents: true } } },
       recv(),
@@ -443,6 +443,9 @@ const SCENARIOS = [
           params: { session: SESSION, command: '2', stream: 'merged', raw: true },
         },
       },
+      recv(),
+      // A command the agent never got an answer to: there is no output to copy.
+      { send: { id: 'explain-4', method: 'explain', params: { session: SESSION, command: '4' } } },
       recv(),
       { send: { id: 8, method: 'doctor', params: { recent: 5 } } },
       recv({ ignore: ['/result/files/0/sizeBytes'] }),
@@ -650,6 +653,55 @@ const SCENARIOS = [
 
       { send: { id: 13, method: 'infra.status', params: { stack: 'demo' } } },
       recv({ ignore: [CREATED_AT, ...[0, 1, 2].flatMap(revisionIgnore)] }),
+
+      { close: true },
+      { exit: 0 },
+    ],
+  },
+  {
+    name: 'infra-failed-apply',
+    about:
+      'An apply that Terraform fails. It is a result, not an error: ok is true, the outcome is failed, and the receipt names the ledger sequence that holds what happened. The stack is left failed, and says so.',
+    requires: ['terraform'],
+    setup: [
+      [
+        'infra',
+        'init',
+        '--stack',
+        'broken',
+        '--provider',
+        'terraform',
+        '--spec',
+        `${ROOT_MARK}/spec-broken`,
+      ],
+    ],
+    args: ['--allow', 'infra_apply', '--root', `${ROOT_MARK}/claude`],
+    env: { AGENTIC_STATE_DIR: `${ROOT_MARK}/state` },
+    steps: [
+      { send: execute(1, stackRef({ op: 'infra_plan' }, 0, 'broken')) },
+      recv({ ignore: PLAN_IGNORE, capture: { planHash: '/result/data/planHash' } }),
+
+      {
+        send: execute(2, stackRef({ op: 'infra_apply', planHash: PLACEHOLDER_HASH }, 0, 'broken')),
+        use: { '/params/ref/op/planHash': 'planHash' },
+      },
+      recv({
+        ignore: [...PLAN_IGNORE, '/result/confirmToken'],
+        capture: { token: '/result/confirmToken' },
+      }),
+
+      {
+        send: execute(3, {
+          ...stackRef({ op: 'infra_apply', planHash: PLACEHOLDER_HASH }, 0, 'broken'),
+          confirmToken: 'placeholder',
+        }),
+        use: APPLY_USE,
+      },
+      // The detail is Terraform's own account of the failure, for a person.
+      recv({ ignore: ['/result/receipt/planHash', '/result/detail'] }),
+
+      { send: { id: 4, method: 'infra.status', params: { stack: 'broken' } } },
+      recv({ ignore: [CREATED_AT, ...revisionIgnore(0), '/result/status/revisions/0/detail'] }),
 
       { close: true },
       { exit: 0 },

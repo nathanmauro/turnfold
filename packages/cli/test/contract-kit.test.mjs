@@ -7,6 +7,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
   CONTRACT_METHODS,
+  CONTRACT_SCHEMA,
   GREASE_PREFIX,
   checkContract,
   contractGrease,
@@ -14,7 +15,8 @@ import {
   readContract,
   stripGrease,
 } from '../../core/dist/contract/index.js';
-import { assertResponse } from '../../core/test/helpers/contract.mjs';
+import { assertConforms, assertResponse } from '../../core/test/helpers/contract.mjs';
+import { coverageGaps } from '../../../scripts/contract-coverage.mjs';
 import {
   AE_BIN,
   listTranscripts,
@@ -118,6 +120,85 @@ test('every response a transcript recorded is in the schema, strictly', () => {
   for (const { response, method } of recordedExchanges()) {
     assertResponse(response, method);
   }
+});
+
+test('every request a transcript sent and the server ran is in the schema, strictly', () => {
+  let ran = 0;
+
+  for (const { steps } of transcripts) {
+    const rejected = new Set(
+      steps
+        .filter((step) => step.recv?.error?.phase === 'rejected')
+        .map((step) => JSON.stringify(step.recv.id))
+    );
+
+    for (const step of steps) {
+      if ('send' in step && !rejected.has(JSON.stringify(step.send.id))) {
+        assertConforms('Request', step.send, `a request of ${step.send.method}`);
+        ran += 1;
+      }
+    }
+  }
+
+  assert.ok(ran >= 30);
+});
+
+test('the kit alone shows a conforming value of every definition in the schema', () => {
+  const shown = new Set();
+
+  const show = (def, value) => {
+    const seen = new Set([def]);
+    const issues = checkContract(def, value, { strict: true, onVisit: (name) => seen.add(name) });
+
+    if (issues.length === 0) {
+      seen.forEach((name) => shown.add(name));
+    }
+  };
+
+  for (const item of vectors('validate.json').cases) {
+    show(item.def, item.value);
+  }
+
+  for (const { steps } of transcripts) {
+    for (const step of steps.filter((entry) => 'send' in entry)) {
+      show('Request', step.send);
+    }
+  }
+
+  for (const { response, method } of recordedExchanges()) {
+    show('Response', response);
+
+    if (response.ok) {
+      show(CONTRACT_METHODS[method].result, response.result);
+    }
+  }
+
+  // Somebody who runs only the kit has still exercised the whole contract.
+  assert.deepEqual(
+    Object.keys(CONTRACT_SCHEMA.$defs).filter((name) => !shown.has(name)),
+    []
+  );
+});
+
+test('the coverage gate: a stable shape must be produced, an experimental one shown', () => {
+  const names = Object.keys(CONTRACT_SCHEMA.$defs);
+  const experimental = names.filter(
+    (name) => CONTRACT_SCHEMA.$defs[name]['x-agentic-stability'] === 'experimental'
+  );
+  const stable = names.filter((name) => !experimental.includes(name));
+
+  assert.ok(experimental.includes('OpSend') && stable.includes('ExecuteFailed'));
+
+  const gaps = (visited, shown) => coverageGaps(CONTRACT_SCHEMA, new Set(visited), new Set(shown));
+
+  assert.deepEqual(gaps(stable, experimental).unproduced, []);
+  assert.deepEqual(gaps(stable, experimental).unshown, []);
+
+  // A vector is not evidence about the code, and a test run is not a golden example.
+  const withoutOne = stable.filter((name) => name !== 'ExecuteFailed');
+
+  assert.deepEqual(gaps(withoutOne, names).unproduced, ['ExecuteFailed']);
+  assert.deepEqual(gaps(names, []).unshown, experimental);
 });
 
 test('reading a response this build fully knows gives it back unchanged', () => {

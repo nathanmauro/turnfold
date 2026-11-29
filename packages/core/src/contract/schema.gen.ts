@@ -9,7 +9,7 @@ export const CONTRACT_SCHEMA_TEXT: string = String.raw`{
   "description": "The contract between the Agentic Engineer SDK and anything that drives it: every line of ae serve --stdio and every document ae prints with --json. This file is the source. The TypeScript types are checked against it, the server validates requests with it, and the tests validate every response with it. Print it with ae schema.",
   "x-agentic": {
     "schema": "agentic/1",
-    "revision": 0,
+    "revision": 1,
     "profile": [
       "Keywords: type, properties, required, additionalProperties, items, const, enum, oneOf, $ref, pattern, minLength, maxLength, minimum, maximum, description.",
       "type is one JSON type, or [type, \"null\"]. A property is optional or nullable, never both.",
@@ -18,7 +18,7 @@ export const CONTRACT_SCHEMA_TEXT: string = String.raw`{
       "An integer states its minimum and maximum. All are within the IEEE 754 safe range.",
       "String lengths count Unicode code points. Patterns are anchored and use only literals, classes, groups, alternation and counted repeats.",
       "x-agentic-known lists the values of an open enum; x-agentic-unknown is the known value to read an unknown one as, or null to carry it as an opaque string.",
-      "enum is used only where the list can never grow, and x-agentic-closed says why.",
+      "enum is used only where the list can never grow, and x-agentic-closed says why. A oneOf that carries x-agentic-closed can never gain a member, and a member it lacks is invalid for every reader.",
       "x-agentic-stability: experimental marks a shape no server implements yet; unstable marks one whose contents are not promised."
     ],
     "rules": [
@@ -266,6 +266,7 @@ export const CONTRACT_SCHEMA_TEXT: string = String.raw`{
     "Evidence": {
       "type": "string",
       "description": "How a fact was learned, strongest first.",
+      "x-agentic-stability": "experimental",
       "x-agentic-known": ["native", "hook", "lsof", "argv", "parsed", "inferred"],
       "x-agentic-unknown": "inferred"
     },
@@ -289,6 +290,7 @@ export const CONTRACT_SCHEMA_TEXT: string = String.raw`{
     "LineageSubagent": {
       "type": "object",
       "description": "A session started by a tool call in another session.",
+      "x-agentic-stability": "experimental",
       "properties": {
         "kind": {
           "type": "string",
@@ -306,6 +308,7 @@ export const CONTRACT_SCHEMA_TEXT: string = String.raw`{
     "LineageFork": {
       "type": "object",
       "description": "A session that began as a copy of another.",
+      "x-agentic-stability": "experimental",
       "properties": {
         "kind": {
           "type": "string",
@@ -324,6 +327,7 @@ export const CONTRACT_SCHEMA_TEXT: string = String.raw`{
     "LineageContinuation": {
       "type": "object",
       "description": "A session that carries on the work of another after a clear, a resume or a handoff.",
+      "x-agentic-stability": "experimental",
       "properties": {
         "kind": {
           "type": "string",
@@ -545,6 +549,7 @@ export const CONTRACT_SCHEMA_TEXT: string = String.raw`{
     "PhaseAwaitingApproval": {
       "type": "object",
       "description": "The command is waiting for a person to allow it.",
+      "x-agentic-stability": "experimental",
       "properties": {
         "phase": {
           "type": "string",
@@ -1831,7 +1836,8 @@ export const CONTRACT_SCHEMA_TEXT: string = String.raw`{
           "$ref": "#/$defs/ExecuteFailed"
         }
       ],
-      "x-agentic-discriminator": "outcome"
+      "x-agentic-discriminator": "outcome",
+      "x-agentic-closed": "An op was done, was refused or failed. A client branches on this to decide whether anything changed, so a fourth outcome would leave every client written before it unable to say."
     },
     "InfraStackRecord": {
       "type": "object",
@@ -2118,7 +2124,7 @@ export const CONTRACT_SCHEMA_TEXT: string = String.raw`{
         },
         "revision": {
           "type": "integer",
-          "description": "Bumped by every additive change. 0: the contract is a draft and is not frozen.",
+          "description": "1 is the first frozen revision. Every later revision only adds to the one before it.",
           "minimum": 0,
           "maximum": 9007199254740991
         },
@@ -2637,4 +2643,4 @@ export const CONTRACT_SCHEMA_TEXT: string = String.raw`{
 `;
 
 /** What `ae schema --digest` prints: the sha256 of the schema file. */
-export const CONTRACT_DIGEST = 'sha256:3aace5f51f3bc5da8d97f525d4e9150b55b9cb3e273e5560655c59130d145575';
+export const CONTRACT_DIGEST = 'sha256:9364e5edc00b63e6c285f3d182b067f24e174102823b1928b54e183fe109a547';

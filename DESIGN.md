@@ -438,7 +438,9 @@ reports are one thing.
   response tolerantly: it ignores properties it does not know, reads an unknown value of an
   open enum (`x-agentic-known`) as the fallback the schema names (`x-agentic-unknown`), and
   treats a union member with an unknown discriminator as one it cannot act on. `enum` is used
-  only where the list can never grow, and `x-agentic-closed` says why.
+  only where the list can never grow, and `x-agentic-closed` says why. The same mark on a
+  union closes it: `ExecuteResult` carries it, so an outcome the schema lacks is not a result
+  for any reader, exactly as an unknown `error.phase` is not an error.
 - **Machine-readable tables in `x-agentic`:** `methods` (params and result definition per
   method), `documents` (the definition each `ae <verb> --json` prints), `ops` (action id,
   mutating or not, and the kind of `data` per op), `roots`, and the rules above as prose. The
@@ -447,9 +449,25 @@ reports are one thing.
 - **Identity.** `ae schema` prints the file; `ae schema --digest` prints
   `sha256:<hex of the file>`; `ae schema --revision` prints its revision. `hello.contract`
   carries `{id, revision, digest}`, so a client pins the digest it was written against and
-  knows at connect time whether the server speaks exactly that, something newer, or a draft.
-  Revision 0 is a draft and may still change shape. From revision 1 the file changes only by
-  addition, and each addition bumps the revision.
+  knows at connect time whether the server speaks exactly that or something newer.
+- **Frozen at revision 1 (slice 3d).** `contract/frozen/agentic-1.r1.schema.json` is the file
+  as frozen, byte for byte. From here the schema changes only by addition, each change bumps
+  the revision, and one revision has one digest: a schema that differs from the frozen file
+  of its own revision fails the build's tests. `compatIssues(frozen, current)`
+  (`contract/compat.ts`) is what "addition" means. Allowed: a new definition, a new optional
+  property, a new value of an open enum, a new member of an open union, a new method,
+  document or op, a reworded description, a new rule. Not allowed: removing or renaming
+  anything; changing a type, const, closed enum, closed union, bound, length, pattern,
+  discriminator or unknown-value reading; making a property required or no longer required;
+  opening or closing an object. Constraints are frozen in both directions on purpose:
+  loosening one breaks the peer that validates, tightening one breaks the peer that writes,
+  and which is which depends on whether the shape sits in a request or a response. A rule
+  that needs no such bookkeeping is one nobody gets wrong.
+- **What the freeze does not cover.** A definition marked `x-agentic-stability:
+experimental` (17 of 120: the session ops, slots, non-root lineage, the approval phase, the
+  send receipt) is a shape no code produces yet. It may change freely, may not vanish, and
+  is frozen from the revision that drops the mark. `unstable` (`Diagnostics`) is the same
+  for good. The coverage gate below is what keeps the mark honest.
 - **A ref round-trips verbatim.** A client sends back exactly the `ActionRef` an action
   carried, adding only `confirmToken`. It never rebuilds one from parts it understood, so a
   server can add to a ref without breaking any client.
@@ -468,11 +486,12 @@ handed, and nothing in it depends on the TypeScript (`contract/README.md` is its
   `1e2` are, length counts code points, `$` is the end of the string and not the place before
   a final newline, a pointer escapes `/` and `~`. `vectors/read.json`: values from a newer
   server, and what a client of this schema reads from them.
-- **Transcripts.** `transcripts/*.ndjson`: nine conversations recorded from the real binary
+- **Transcripts.** `transcripts/*.ndjson`: ten conversations recorded from the real binary
   by `scripts/transcripts.mjs record`, never written by hand. Reads, errors that keep the
   connection, each fault that ends it (exit 65, `id: null` last), a read-only server, and
   the infra lifecycle on real Terraform: plan, apply refused without the token, apply,
-  the same ref refused as stale, drift, an edit to the spec, apply, revert. A step is a
+  the same ref refused as stale, drift, an edit to the spec, apply, revert; and an apply
+  that Terraform fails. A step is a
   line sent, a line expected (with the JSON Pointers that differ between runs listed, and
   the ones a later request needs captured), a file written, end of input, or the exit code.
 - **A second-language client.** `kit/replay.py`, Python standard library only, about 700
@@ -1485,12 +1504,15 @@ migrations.
 ├── DESIGN.md                 # This specification
 ├── contract/                 # the kit: everything a client in any language needs (§3.3.2)
 │   ├── agentic-1.schema.json # the published contract for agentic/1; the source
+│   ├── frozen/               # every frozen revision, byte for byte (agentic-1.r1.schema.json)
 │   ├── vectors/              # validate.json, read.json: golden cases
 │   ├── transcripts/          # *.ndjson recorded from the real binary, and their fixture
 │   └── kit/replay.py         # a client in Python, standard library only
 ├── scripts/
 │   ├── gen-contract.mjs      # embeds the schema file into the build; --check fails if stale
-│   └── transcripts.mjs       # record | check: the scenarios, the recorder and the replayer
+│   ├── transcripts.mjs       # record | check: the scenarios, the recorder and the replayer
+│   ├── contract-coverage.mjs # the coverage gate over what the suite's processes saw
+│   └── test.mjs              # pnpm test: the suite, then the coverage gate
 └── packages/
     ├── core/                 # @agentic-sdk/core (+ /fold, /contract) — pure language-only ES2023
     │   └── src/{model,uri,sanitize,shell,view,actions}.ts
@@ -1498,6 +1520,7 @@ migrations.
     │       src/fold/{events,envelope,claude}.ts
     │       src/contract/{validate,lint,index}.ts    # the profile's validator and linter
     │       src/contract/{read,grease}.ts            # the tolerant reader; grease for responses
+    │       src/contract/compat.ts                   # what an addition to a frozen revision is
     │       src/contract/schema.gen.ts               # generated: the schema file and its digest
     │       src/contract/types.gen.ts                # generated: the contract as TypeScript types
     │       src/contract/conformance.ts              # compile-time: hand types == generated types
@@ -1556,7 +1579,7 @@ migrations.
 
 - `ae schema` — prints `contract/agentic-1.schema.json` byte for byte, from the binary that
   speaks it. `ae schema --digest` prints its sha256 as `hello.contract.digest` reports it;
-  `ae schema --revision` prints its revision (0: a draft).
+  `ae schema --revision` prints its revision (1: the first frozen one).
 
 ### 7.3 Mandatory Verification Gates (`node --test`, Zero Test Deps)
 
@@ -1613,6 +1636,17 @@ lines` on every file.
    mutants of the grease, reader and server code were each run and each failed a test. A
    machine without `python3` fails the gate unless `AGENTIC_KIT_NO_PYTHON=1` says to skip it.
 
+10. **Coverage and Compatibility Gates (slice 3d):** `pnpm test` is `scripts/test.mjs`: the
+    suite, then `scripts/contract-coverage.mjs` over what the suite saw. Every test process
+    leaves the names of the definitions it validated real output against; the gate fails
+    when a stable definition was produced by no test (103 of 103 are: by the wire, the
+    `--json` documents, the authority or the `resolve*Actions` functions), or when an
+    experimental one has no conforming golden vector (17 of 17 have). The kit alone also
+    shows a conforming value of all 120. `contract-compat.test.mjs` holds the schema to every
+    file in `contract/frozen/`, and proves the gate can tell: 10 kinds of addition pass and 33
+    kinds of break are each caught. Nine mutants of the checker and of the closed-union rule,
+    in TypeScript and in the Python kit, each failed a test.
+
 ### 7.4 Next Sequence Post-Prototype
 
 **Slice 1 (2026-11-28, branch `slice-1`): the execution authority.** `execute(ActionRef)` with
@@ -1640,8 +1674,14 @@ an optional marker that only one of the two knows about is a build error, includ
 test exercises. Slice 3c is the kit of §3.3.2: golden vectors, transcripts recorded from the
 real binary (the infra lifecycle on real Terraform among them), `ae serve --grease`, the
 tolerant reader as a function, and a Python client written from the schema file alone and run
-by the suite. The contract is at revision 0, a draft. Still to come in this slice: a coverage
-gate, a compatibility gate against the frozen file, and the freeze to revision 1 (3d).
+by the suite. Slice 3d is the freeze: the coverage gate, the compatibility gate, and
+revision 1 in `contract/frozen/`. Getting there took three honest edits to the schema. Five
+shapes nothing produces were marked experimental instead of frozen untested (non-root
+lineage, its evidence, the approval phase). `ExecuteResult` was marked a closed union, so the
+schema now says mechanically what its prose already promised about `outcome`. And the kit
+gained what the coverage gate asked for: a risky command and an unanswered one in the
+fixture, `explain` on a command with no output, and a transcript of an apply that Terraform
+fails, with its receipt and the stack left `failed`.
 
 Found on the way (slice 3c): a `bad_params` message pointed at `params/session` for its first
 issue and `/ref/op/op` for its second. Every issue is now a JSON Pointer into the request
@@ -1661,7 +1701,7 @@ read-only plan verb in `cockpit-svc` first.
 1. Ship `core/fold/codex.ts` + `node/codex/{adapter,owner}.ts` (`ordinal === 0`, dual-stream
    `call_id` dedupe, observational `lsof`/IPC probe).
 2. ~~Add `ae serve --stdio` NDJSON child~~ (slice 2) + ~~published JSON Schema for
-   `"schema": "agentic/1"`~~ (slice 3a, revision 0; frozen at the end of slice 3).
+   `"schema": "agentic/1"`~~ (slice 3, frozen at revision 1).
 3. Execute **Deletion Ledger M1** (Black Box `BashBlock.tsx` / `bash.ts` + `herdr-phone`
    `toolDetail`) and **M2** (Herdr `sheaf/commands-parse.mjs` + `commands-feed.mjs`).
 4. Ship `node/herdr/{bind,attention,send}.ts` (time-ranged `Binding`, per-session append-only

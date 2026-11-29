@@ -109,7 +109,7 @@ export interface WireLimits {
 /** Which contract a server speaks, down to the bytes of the schema file it was built with. */
 export interface WireContract {
   readonly id: string;
-  /** Bumped by every additive change. 0 means the contract is a draft and not yet frozen. */
+  /** 1 is the first frozen revision. Every change after it is an addition and bumps this. */
   readonly revision: number;
   /** `sha256:` and the hex digest of the schema file, as `ae schema --digest` prints it. */
   readonly digest: string;

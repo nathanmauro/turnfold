@@ -245,6 +245,20 @@ test('the linter turns away each construct the profile rules out', () => {
       /has no member for the method ping/,
     ],
     [
+      'a closed union that does not say why',
+      (defs) => {
+        defs.ExecuteResult['x-agentic-closed'] = true;
+      },
+      /says why a union with a discriminator can never gain a member/,
+    ],
+    [
+      'a union by type marked closed, which it already is',
+      (defs) => {
+        defs.WireId['x-agentic-closed'] = 'An id is a string or an integer.';
+      },
+      /says why a union with a discriminator can never gain a member/,
+    ],
+    [
       'a property with a name that belongs to grease',
       (defs) => {
         defs.WireLimits.properties['x-grease-0001'] = { type: 'boolean' };
@@ -457,8 +471,13 @@ test('a request is closed all the way down; a response is open', () => {
   assert.deepEqual(checkContract('ExecuteResult', result), []);
   assert.equal(checkContract('ExecuteResult', result, { strict: true }).length, 3);
 
-  // An outcome it does not know is one it cannot act on, not one it misreads as another.
-  assert.deepEqual(checkContract('ExecuteResult', { outcome: 'deferred' }), []);
+  // The outcome is the classification, like error.phase, and the union says it is closed:
+  // an outcome this schema lacks is not a result for any reader, tolerant or not.
+  assert.equal(checkContract('ExecuteResult', { outcome: 'deferred' }).length, 1);
+
+  // An open union is different: a member it lacks passes a client, which cannot act on it.
+  assert.deepEqual(checkContract('CommandPhase', { phase: 'queued' }), []);
+  assert.equal(checkContract('CommandPhase', { phase: 'queued' }, { strict: true }).length, 1);
 
   // What stays an error in either mode: the classification a client branches on.
   assert.equal(checkContract('ExecuteResult', { reason: 'cancelled' }).length, 1);

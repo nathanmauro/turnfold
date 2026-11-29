@@ -247,9 +247,12 @@ class Run {
       (candidate) => discriminatorConst(this.schema, candidate, discriminator) === tag
     );
 
+    // An open union may have gained a member since this schema: a client lets it pass.
+    const closed = this.strict || typeof node['x-agentic-closed'] === 'string';
+
     if (member) {
       this.check(member, value, path);
-    } else if (this.strict) {
+    } else if (closed) {
       this.add(pointer(path, discriminator), `${JSON.stringify(tag)} is not a known member`);
     }
   }

@@ -258,8 +258,9 @@ class Contract:
         if choice[0] == "member":
             self._check(choice[1], value, path, strict, found)
         elif choice[0] == "unknown":
-            # A member from a newer schema: a client lets it pass and cannot act on it.
-            if strict:
+            # A member from a newer schema: a client lets it pass and cannot act on it,
+            # unless the union is closed and so can never have gained one.
+            if strict or "x-agentic-closed" in node:
                 found.append((pointer(path, discriminator), "is not a known member"))
         elif discriminator is None:
             found.append((path, "no member of the union takes %s" % json_type(value)))
