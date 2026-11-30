@@ -1,0 +1,33 @@
+name: deprecate
+
+# Marks a published package deprecated, by hand. The repo's NPM_TOKEN can do it without the
+# per-call browser 2FA that npm asks for on a laptop.
+on:
+  workflow_dispatch:
+    inputs:
+      package:
+        description: "Package spec, e.g. @nathanmauro/agentlog-core or name@<0.2.0"
+        required: true
+      message:
+        description: "Deprecation message; empty un-deprecates"
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  deprecate:
+    runs-on: ubuntu-latest
+    environment: npm
+    steps:
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+
+      - name: Deprecate
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          PACKAGE: ${{ inputs.package }}
+          MESSAGE: ${{ inputs.message }}
+        run: npm deprecate "$PACKAGE" "$MESSAGE"
