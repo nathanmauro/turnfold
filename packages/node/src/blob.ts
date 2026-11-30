@@ -1,6 +1,6 @@
 import { closeSync, openSync, readFileSync, readSync, realpathSync, statSync } from 'node:fs';
 import { sep } from 'node:path';
-import type { BlobHandle } from '@nathanmauro/agentlog-core';
+import type { BlobHandle } from '@turnfold/core';
 import { ByteLineSplitter } from './tail.js';
 
 /** Server-internal blob locator. Never exposed on wire payloads. */

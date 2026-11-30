@@ -1,5 +1,5 @@
-import type { Assert, Contract, Same, Within } from '@nathanmauro/agentlog-core/contract';
-import type { DoctorFileReport, SessionListItem, StackRecord } from '@nathanmauro/agentlog-node';
+import type { Assert, Contract, Same, Within } from '@turnfold/core/contract';
+import type { DoctorFileReport, SessionListItem, StackRecord } from '@turnfold/node';
 import type {
   CommandParams,
   CommandRow,

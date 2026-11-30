@@ -3,7 +3,7 @@
 - **Status:** Frozen v1 Architecture & Prototype Specification
 - **Date:** 2026-11-25
 - **Wire Schema:** `"schema": "agentic/1"`
-- **Workspace Scope:** `@nathanmauro/agentlog-*` (`"private": true`, zero runtime dependencies)
+- **Workspace Scope:** `@turnfold/*` (`"private": true`, zero runtime dependencies)
 - **Council Sign-Off:** Gemini 4 Neon (Lead Architect) · Gemini 4 Carbon (Challenger & Ergonomics) ·
   Logos / Claude Mythos 5.2 (Architecture & Adversarial Red-Team)
 
@@ -117,7 +117,7 @@ Every architecture decision in §3–§4 is anchored to live measurements rather
 | **`node:sqlite` runtime parity**                | Identical native `DatabaseSync` / `StatementSync` in **both Node v24 and Bun**                                                                                                                                                                                                             | Safe zero-dep optional index reader for Codex `~/.codex/state_*.sqlite` (with injected opener + rollout-only fallback).                                                                                                                                                                                                    |
 | **Live Claude open JSONL descriptors (`lsof`)** | **`0` open `.jsonl` fds** on live `claude` processes                                                                                                                                                                                                                                       | `lsof` cannot bind live Claude panes to transcripts. Authoritative Claude binding MUST use `~/.claude*/sessions/<pid>.json` (`parkedJobId`-aware) + `SessionStart` hook; `lsof` is reserved for Codex `thread-writer-locks` and Antigravity `presence/*.lock`.                                                             |
 | **Transcript vs PTY extraction accuracy**       | **`60/60` exact** from rollout vs **`0/46` exact** from PTY screen capture (`cockpit/experiments/codex-bus/FINDINGS.md`)                                                                                                                                                                   | Transcript/rollout is the canonical **data plane**; PTY/IPC/OSC is strictly the **control & status plane**. PTY captures are tagged `fidelity: 'glance'`.                                                                                                                                                                  |
-| **Target adopter runtime constraints**          | GPUI-Kit VM (0 `node:*`, 0 `node_modules`, 2s poll); SolidJS/Vite 8 (2 deps, single flat REST `AgentEvent`s); Bosun unbundled `.mjs` + zero-build PWA; `herdr-phone` Bun + Chrome/Pixel PWA (may run on plain-HTTP LAN where `navigator.clipboard` is absent); Python + 11 Cockpit scripts | `@nathanmauro/agentlog-core` MUST be pure language-only ES2023 (no `URL`, `TextEncoder`, `Buffer`, `process`, `Intl`, `structuredClone`), prebuilt `.js` + `.d.ts`, single-file bundleable for GPUI VM, exposing single-event `normalizeHookCommand()` for Black Box and `"schema": "agentic/1"` JSON Schema for Python/Java/shell. |
+| **Target adopter runtime constraints**          | GPUI-Kit VM (0 `node:*`, 0 `node_modules`, 2s poll); SolidJS/Vite 8 (2 deps, single flat REST `AgentEvent`s); Bosun unbundled `.mjs` + zero-build PWA; `herdr-phone` Bun + Chrome/Pixel PWA (may run on plain-HTTP LAN where `navigator.clipboard` is absent); Python + 11 Cockpit scripts | `@turnfold/core` MUST be pure language-only ES2023 (no `URL`, `TextEncoder`, `Buffer`, `process`, `Intl`, `structuredClone`), prebuilt `.js` + `.d.ts`, single-file bundleable for GPUI VM, exposing single-event `normalizeHookCommand()` for Black Box and `"schema": "agentic/1"` JSON Schema for Python/Java/shell. |
 
 ---
 
@@ -184,7 +184,7 @@ Every contract boundary in the SDK obeys three strict separations of ownership a
      from immutable `SessionFact`; redundant `Session.mode` is deleted.
 3. **Description vs Authority.** `ActionDescriptor` / `ActionEffect` are pure, untrusted JSON
    affordances describing what a surface _can offer_ given a snapshot. Live mutation authority
-   lives exclusively in `@nathanmauro/agentlog-node`'s `execute(ActionRef)`, which re-derives every
+   lives exclusively in `@turnfold/node`'s `execute(ActionRef)`, which re-derives every
    precondition and safety rule atomically at the instant of execution. Compile-time narrowing
    (`CapableSession<C>` / `supports()`) is deleted because live runtime state drifts across `await`.
 
@@ -233,9 +233,9 @@ Every contract boundary in the SDK obeys three strict separations of ownership a
     **plan → apply (`planHash`-bound, fail-closed) → revert → drift** lifecycle (§3.6), and
     `riskOf()` flags imperative infrastructure mutations (`imperative_infra_mutation`).
 
-### 3.3 Package Split & Wire Contract (`@nathanmauro/agentlog-*`)
+### 3.3 Package Split & Wire Contract (`@turnfold/*`)
 
-The repository uses a private `pnpm` workspace (`"private": true`, `@nathanmauro/agentlog-*` scope—avoiding
+The repository uses a private `pnpm` workspace (`"private": true`, `@turnfold/*` scope—avoiding
 dependency confusion against unowned public `@agentic/*` per Red-Team M7) with **zero runtime npm
 dependencies**:
 
@@ -253,11 +253,11 @@ flowchart LR
     Hooks["SessionStart hook + ~/.agentic/state/"]
   end
 
-  subgraph SDK["Agentic Engineer SDK (@nathanmauro/agentlog-*, 0 runtime deps)"]
-    Core["@nathanmauro/agentlog-core (Pure ES2023: model, uri, sanitize, shell, view, actions)"]
-    Fold["@nathanmauro/agentlog-core/fold (Fold<S>, depth-0 envelope, claude/codex folds)"]
-    Node["@nathanmauro/agentlog-node (0x0A tail, BlobStore, cursors, adapters, execute)"]
-    CLI["@nathanmauro/agentlog (ae --json + ae serve --stdio, schema: agentic/1)"]
+  subgraph SDK["Agentic Engineer SDK (@turnfold/*, 0 runtime deps)"]
+    Core["@turnfold/core (Pure ES2023: model, uri, sanitize, shell, view, actions)"]
+    Fold["@turnfold/core/fold (Fold<S>, depth-0 envelope, claude/codex folds)"]
+    Node["@turnfold/node (0x0A tail, BlobStore, cursors, adapters, execute)"]
+    CLI["turnfold (ae --json + ae serve --stdio, schema: agentic/1)"]
   end
 
   subgraph Surfaces["Adopting Surfaces"]
@@ -289,19 +289,19 @@ flowchart LR
   CLI --> Cockpit
 ```
 
-- **`@nathanmauro/agentlog-core`** (Pure language-only ES2023 `.js` + `.d.ts`): Zero `node:*` imports; zero
+- **`@turnfold/core`** (Pure language-only ES2023 `.js` + `.d.ts`): Zero `node:*` imports; zero
   `Buffer`, `process`, `URL`, `TextEncoder`, `Intl`, or `structuredClone`. Hand-written URI parser;
   budgets measured in UTF-16 code units. Single-file bundleable for GPUI-Kit's embedded JS VM and
   safe for Vite/SolidJS, browser PWAs, Node >=24, and Bun. Ships two entry points:
-  - `@nathanmauro/agentlog-core` — `model`, `uri`, `sanitize`, `shell`, `view`, `actions`.
-  - `@nathanmauro/agentlog-core/fold` — `Fold<S>`, `FoldEvent`, depth-aware `envelope` scanner, pure
+  - `@turnfold/core` — `model`, `uri`, `sanitize`, `shell`, `view`, `actions`.
+  - `@turnfold/core/fold` — `Fold<S>`, `FoldEvent`, depth-aware `envelope` scanner, pure
     `claudeFold` / `codexFold` reducers.
-- **`@nathanmauro/agentlog-node`** (Node >=24 / Bun stdlib only: `node:fs`, `node:child_process`, `node:net`,
+- **`@turnfold/node`** (Node >=24 / Bun stdlib only: `node:fs`, `node:child_process`, `node:net`,
   `node:sqlite`, `node:crypto`): Raw-byte `0x0A` incremental `tail.ts`, server-internal `BlobStore`,
   disposable `<= 64 KiB` cursor cache (`~/.agentic/cache/`), per-session append-only attention/seen/
   binding logs (`~/.agentic/state/`), concrete adapters (`claude`, `codex`, `herdr`), and
   server-checked `execute(ActionRef)`.
-- **`@nathanmauro/agentlog`** (`ae` binary + `ae serve --stdio`):
+- **`turnfold`** (`ae` binary + `ae serve --stdio`):
   - Bulk CLI verbs (`ae sessions`, `ae commands`, `ae copy-cmd`, `ae copy-out`, `ae explain`,
     `ae last`, `ae diff`, `ae resume`, `ae doctor`).
   - `ae serve --stdio`: a parent-owned NDJSON request/response child process: no listening port,
@@ -311,7 +311,7 @@ flowchart LR
   - Every `--json` response and every wire response carries `"schema": "agentic/1"`. The
     contract for Python, Java, Rust and shell callers is one JSON Schema file,
     `contract/agentic-1.schema.json`, printed by `ae schema` (§3.3.2). The TypeScript types in
-    `@nathanmauro/agentlog-core` (`wire.ts`, `actions.ts`, `model.ts`) describe the same shapes and
+    `@turnfold/core` (`wire.ts`, `actions.ts`, `model.ts`) describe the same shapes and
     are held to the file by tests; the file, not the types, is what is published.
 
 #### 3.3.1 The `ae serve --stdio` Wire (as built, slices 2, 3 and 5)
@@ -638,7 +638,7 @@ experimental` (16 of 120: the session ops, slots, fork and continuation lineage,
   `confirmToken`: adding it is the confirmation. A `failed` result carries none, so the
   ledger is asked (`infra.status`). The actions are advice, resolved by pure functions in
   core (`resolveStackActions`) and attached by the surface (`withNextActions`,
-  `stackStatusResult` in `@nathanmauro/agentlog-node`); every ref goes through every gate when it
+  `stackStatusResult` in `@turnfold/node`); every ref goes through every gate when it
   comes back. `ae infra ... --json` prints the same documents, so each action's `cliArgv`
   is the next command line for a surface that can only spawn.
 - **A client may still write a ref for a stack it names itself.** `target` and `op` are the
@@ -693,7 +693,7 @@ handed, and nothing in it depends on the TypeScript (`contract/README.md` is its
 
 ### 3.4 Exact TypeScript Interfaces
 
-#### A. Core Facts (`@nathanmauro/agentlog-core` — `model.ts` & `fold/events.ts`)
+#### A. Core Facts (`@turnfold/core` — `model.ts` & `fold/events.ts`)
 
 ```ts
 export const SCHEMA_VERSION = 'agentic/1' as const;
@@ -1014,7 +1014,7 @@ export interface Fold<S> {
 }
 ```
 
-#### B. Pure Views (`@nathanmauro/agentlog-core` — `view.ts`, `shell.ts`, `sanitize.ts`, `uri.ts`)
+#### B. Pure Views (`@turnfold/core` — `view.ts`, `shell.ts`, `sanitize.ts`, `uri.ts`)
 
 ```ts
 export type WhatItIsSource = 'agent_claim' | 'commentary' | 'grammar' | 'none';
@@ -1104,7 +1104,7 @@ export declare function sanitizeDisplayText(text: string): string;
 export declare function redactForEgress(text: string): { text: string; redactions: number };
 ```
 
-#### C. Capability & Action Layer (`@nathanmauro/agentlog-core` `actions.ts` + `@nathanmauro/agentlog-node` `authority/`)
+#### C. Capability & Action Layer (`@turnfold/core` `actions.ts` + `@turnfold/node` `authority/`)
 
 As built. Every shape here that crosses a process boundary is in the published contract
 (§3.3.2) under the same name.
@@ -1346,7 +1346,7 @@ export declare function resolveStackActions(
 ): ActionDescriptor[];
 export declare function revertTargetOf(status: InfraStackStatus): number | undefined;
 
-// @nathanmauro/agentlog-node — what a surface does around the authority. Neither is authority: a ref
+// @turnfold/node — what a surface does around the authority. Neither is authority: a ref
 // they issue meets every gate when it comes back.
 export declare function sealRef<T extends object>(ref: T): T & { readonly seal: string };
 export declare function sealProblem(ref: unknown): string | null; // null: no seal, or it holds
@@ -1357,7 +1357,7 @@ export declare function withNextActions(
   result: ExecuteResult
 ): ExecuteResult;
 
-// @nathanmauro/agentlog-node — the ONLY place execution authority lives
+// @turnfold/node — the ONLY place execution authority lives
 export interface Authority {
   execute(
     ref: ActionRef,
@@ -1370,7 +1370,7 @@ export interface Authority {
 ### 3.5 Security & Trust Boundaries
 
 1. **Server-Internal `BlobRef` vs Wire `BlobHandle` (C1):** Clients never see or supply filesystem
-   paths. A browser or PWA sends `BlobHandle { sessionUri, itemId, part }`; `@nathanmauro/agentlog-node`'s
+   paths. A browser or PWA sends `BlobHandle { sessionUri, itemId, part }`; `@turnfold/node`'s
    `BlobStore` re-derives the internal `BlobRef` (`file` spillover or `jsonl_slice { path,
 lineOffset, lineLength, rowUuid, jsonPointer, fingerprint }`) from its own fold, canonicalizes
    via `fs.realpathSync`, verifies strict containment inside registered transcript roots (blocking
@@ -1399,7 +1399,7 @@ lineOffset, lineLength, rowUuid, jsonPointer, fingerprint }`) from its own fold,
    command substitution, shell pipe (`curl | sh`), heredoc body, or dotfile/absolute redirect maps
    to `'destructive'` or `'unknown'` (treated as destructive).
 6. **Zero Trust in Wire Safety Flags (C2):** `ActionEffect` carries no mutable `safety` booleans
-   and no interpolated shell `cliFallback` strings (only `cliArgv: string[]`). `@nathanmauro/agentlog-node`
+   and no interpolated shell `cliFallback` strings (only `cliArgv: string[]`). `@turnfold/node`
    recomputes `safetyOf(effect)` and verifies `stateVersion`, `approvalItemId`, `promptHash`,
    `planHash`, and `argsHash` atomically inside `execute()`.
 
@@ -1415,13 +1415,13 @@ desired-state specs with first-class **plan, apply, revert, and drift** operatio
 | ActionId          | `Op`                 | Safety (`safetyOf`)                                                  | Contract & Guardrail                                                                                                                                                                                                                                                                                |
 | :---------------- | :------------------- | :------------------------------------------------------------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **`infraPlan`**   | `op: 'infra_plan'`   | `readOnly: true`, `idempotent: true`, `sideEffect: 'process_exec'`   | Diffs declarative desired spec against observed live state. Emits `InfraPlanArtifact` (`provider`, `stack`, `specPath`, `planHash`, `stateVersion`, `summary: { add, change, destroy }`, `changes`, `reversible`, `irreversible`).                                                                  |
-| **`infraApply`**  | `op: 'infra_apply'`  | `readOnly: false`, `destructive: true`, `requiresConfirmation: true` | **Fail-closed:** `ActionRef` binds exact `planHash` + `stateVersion` (plus server-issued one-time `confirmToken`). If live state or the spec changed since planning, `@nathanmauro/agentlog-node` refuses with `plan_drifted` / `stale_state` rather than applying a surprise diff.                          |
+| **`infraApply`**  | `op: 'infra_apply'`  | `readOnly: false`, `destructive: true`, `requiresConfirmation: true` | **Fail-closed:** `ActionRef` binds exact `planHash` + `stateVersion` (plus server-issued one-time `confirmToken`). If live state or the spec changed since planning, `@turnfold/node` refuses with `plan_drifted` / `stale_state` rather than applying a surprise diff.                          |
 | **`infraRevert`** | `op: 'infra_revert'` | `readOnly: false`, `destructive: true`, `requiresConfirmation: true` | First-class undo: converge live state to the spec of ledger revision N. Step 1 plans that spec and returns the plan plus a `confirmToken`, leaving the working spec as it was; step 2 restores it and applies it through the same gates as `infraApply`. A revert is itself a new forward revision. |
 | **`infraDrift`**  | `op: 'infra_drift'`  | `readOnly: true`, `idempotent: true`                                 | Compares declared desired spec against live observed state and surfaces out-of-band or imperative drift before the next plan/apply.                                                                                                                                                                 |
 
 #### 3.6.1 The Authority Gate Pipeline (as built, slices 1 and 2)
 
-`execute(ActionRef)` in `@nathanmauro/agentlog-node` (`src/authority/execute.ts`) is the one place a
+`execute(ActionRef)` in `@turnfold/node` (`src/authority/execute.ts`) is the one place a
 mutation can happen. It is implemented for the four infra ops; session ops (`send`, `approve`,
 `resume`, ...) refuse `unsupported` until their own slices. Every mutating op runs the same
 gates, in this order:
@@ -1555,7 +1555,7 @@ different provider versions needs a fresh `ae infra init`; `cockpit-svc` has no 
 (its CLI has no plan verb).
 
 **`riskOf()` Guardrails for Imperative Infrastructure Mutations:**
-Because existing harnesses still run shell tools, `riskOf(command)` in `@nathanmauro/agentlog-core/shell.ts`
+Because existing harnesses still run shell tools, `riskOf(command)` in `@turnfold/core/shell.ts`
 explicitly detects imperative infrastructure mutations and marks them `destructive` with reason
 `imperative_infra_mutation`:
 
@@ -1608,7 +1608,7 @@ chained `rm` still decide the rating.
 
 ## §4. Adapter Contracts (3 Concrete Adapters)
 
-### 4.1 Claude Code Transcript Adapter (`@nathanmauro/agentlog-node` + `@nathanmauro/agentlog-core/fold`)
+### 4.1 Claude Code Transcript Adapter (`@turnfold/node` + `@turnfold/core/fold`)
 
 - **Multi-root discovery (`locate.ts`):** Scans `~/.claude/projects/` and sibling
   `CLAUDE_CONFIG_DIR` roots (`~/.claude-*/projects/`, e.g. `~/.claude-stickdoctor`), resolving main
@@ -1664,7 +1664,7 @@ chained `rm` still decide the rating.
   `last-prompt`. Hook payloads enter via `normalizeHookCommand()` with explicit
   `source: 'hook_clipped', sourceComplete: false`.
 
-### 4.2 Codex Thread Adapter (`@nathanmauro/agentlog-node` + `@nathanmauro/agentlog-core/fold`, as built)
+### 4.2 Codex Thread Adapter (`@turnfold/node` + `@turnfold/core/fold`, as built)
 
 Built 2026-11-29 (`core/src/fold/codex.ts`, `node/src/codex/adapter.ts`). Everything below was
 measured on this machine's rollouts the same day, not taken from the earlier spec: 260
@@ -1821,7 +1821,7 @@ started_at_ms`.
   `~/.codex/thread-writer-locks/<tid>.lock`; the probe and every write path (start, steer, resume,
   fork over IPC or the CLI) wait with the rest of §4.2's write side (§7.4).
 
-### 4.3 Herdr Pane Adapter (`@nathanmauro/agentlog-node` — Live Composer)
+### 4.3 Herdr Pane Adapter (`@turnfold/node` — Live Composer)
 
 - **Stack A primary transport (`Herdr.app` + `hc` OpenRPC + `herdr-app`):** Targets the live
   69-session Stack A (`~/.local/state/herdr-core/default/default.sock`; Stack B `Sheprd.app` is
@@ -1883,9 +1883,9 @@ Council Resolution (`#22`–`#25`).
 | **Red-Team C3**                            | `send` could hit a `/clear`ed session, answer an open permission dialog, double-send on retry, or false-positive on `ai-title` EOF growth                                                                                                                                                | Compare-and-send on `(slot, expectSession, epoch)` + `state ∈ {idle, done}` (`prompt_open` refusal); receipt matches new user row's normalized text hash; at-most-once (`unconfirmed` never retries) + `sendId` journal                                                                                                                                                                                                                                                                                                              |
 | **Red-Team C4**                            | `carryState` "later `user` row off-tip" rewind detector broke on interleaved `tool_result`, backgrounded dead-branch completions, and `compact_boundary` (`parentUuid: null`)                                                                                                            | Deleted rewind delta events as truth; active branch = ancestor chain of last main-chain turn-opener (`prompt` + `compact_boundary`); bidirectional `active <-> abandoned` `turn` upserts; chunk-split & cursor-resume property tests                                                                                                                                                                                                                                                                                                 |
 | **Red-Team C5**                            | Acquiring `LOCK_EX` to probe Codex Desktop could break Desktop's lock; race window before `codex resume` risked dual-writer corruption                                                                                                                                                   | SDK never writes rollouts and never calls `flock`; observational `owner.ts` (`lsof` + IPC socket) only; legal writes limited to IPC, explicit `fork`, or `copy_only`                                                                                                                                                                                                                                                                                                                                                                 |
-| **Red-Team C6**                            | Without explicit parser deletions, SDK becomes parser #21; GPUI VM lacks `URL`/`TextEncoder`; non-Node callers need schema contract                                                                                                                                                      | Added mandatory **Deletion Ledger** (§6), language-only ES2023 `@nathanmauro/agentlog-core` tested with zero host globals, `"schema": "agentic/1"` JSON Schema                                                                                                                                                                                                                                                                                                                                                                                |
+| **Red-Team C6**                            | Without explicit parser deletions, SDK becomes parser #21; GPUI VM lacks `URL`/`TextEncoder`; non-Node callers need schema contract                                                                                                                                                      | Added mandatory **Deletion Ledger** (§6), language-only ES2023 `@turnfold/core` tested with zero host globals, `"schema": "agentic/1"` JSON Schema                                                                                                                                                                                                                                                                                                                                                                                |
 | **Red-Team H1–H7**                         | Substring prefilter dropped grepped transcripts; >256KB skip orphaned DAG children; `ESC[201~`/OSC 52/bidi terminal injection; shared `attention.json` races + dead-PID `working`; stale offsets; Claude `lsof` 0 fds; `message.id` usage overcount; `open_location` symlink/flag escape | Depth-0 `"type"` prefilter + oversized-line envelope preservation (**H1**); mandatory `sanitizeDisplayText` on all copy/print paths (**H2**); per-session append-only attention/seen files + PID liveness (**H3**); `(dev, ino, size, headHash)` cursor (**H4**); `SessionStart` hook + `sessions/<pid>.json` binding (**H5**); `max` per-field `message.id` usage dedupe (**H6**); `realpath` worktree-confined `open_location` with `--` (**H7**)                                                                                  |
-| **Red-Team M1–M7 & §2.3**                  | UTF-8 string-split offset drift; mixed 0.170/0.171 Codex files; fabricated empty `stderr`; positional `turn.index`; secret leaks on egress; unowned `@agentic/*` scope; lying `whatItIs` & stripped `cd`                                                                                 | Raw `0x0A` byte splitter + corrupt-line skip (**M1**); per-segment `call_id` dual-stream dedupe + globbed `state_*.sqlite` (**M2**); nullable `streams: 'split'\|'merged'` + `sourceComplete` (**M3**); prompt-UUID `turn.id` (**M4**); verbatim local copy, egress-only redaction (**M5**); scoped search / Black Box keeps recall (**M6**); private `@nathanmauro/agentlog-*` scope (**M7**); display-only `whatItIs` (`agent_claim`, no `confidence`/`model`), `effectiveCwd`, `(+N chained)`, separate conservative `riskOf()` (**§2.3**) |
+| **Red-Team M1–M7 & §2.3**                  | UTF-8 string-split offset drift; mixed 0.170/0.171 Codex files; fabricated empty `stderr`; positional `turn.index`; secret leaks on egress; unowned `@agentic/*` scope; lying `whatItIs` & stripped `cd`                                                                                 | Raw `0x0A` byte splitter + corrupt-line skip (**M1**); per-segment `call_id` dual-stream dedupe + globbed `state_*.sqlite` (**M2**); nullable `streams: 'split'\|'merged'` + `sourceComplete` (**M3**); prompt-UUID `turn.id` (**M4**); verbatim local copy, egress-only redaction (**M5**); scoped search / Black Box keeps recall (**M6**); private `@turnfold/*` scope (**M7**); display-only `whatItIs` (`agent_claim`, no `confidence`/`model`), `effectiveCwd`, `(+N chained)`, separate conservative `riskOf()` (**§2.3**) |
 | **Carbon + Neon `#14`–`#16`, `#24`–`#25`** | Function `run()` closures on descriptors couldn't cross IPC/REST; `'herdr'`/`'pty'`/`'t3'` polluted `Harness`; `ae doctor` could cold-read 20.8 GB                                                                                                                                       | Pure JSON `ActionEffect` + `runLocalEffect`; cut `'herdr'`/`'pty'`/`'t3'` from `Harness` & cut `rerun` from v1; flat ergonomic `CommandView`; `ae doctor --recent 25` default                                                                                                                                                                                                                                                                                                                                                        |
 
 ### 5.2 Rejected / Modified Critiques (With Explicit Rationale)
@@ -1893,7 +1893,7 @@ Council Resolution (`#22`–`#25`).
 | Critique Proposed                                                                               | Council Decision                                                                       | Rationale                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | :---------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | **Cut `Harness` to `'claude' \| 'codex'` only** (Red-Team L2 / Neon `#23`)                      | **Rejected — keep `'antigravity'`** (`Harness = 'claude' \| 'codex' \| 'antigravity'`) | `mods/sheaf/commands-feed.mjs` already parses Antigravity transcripts (`antigravity.mjs`). Retiring `sheaf`'s parser under the Deletion Ledger requires `'antigravity'` in the canonical union from Day 1 (Claude adapter ships in Phase 5, Codex next, Antigravity in v1.1). `'herdr'`, `'pty'`, and `'t3'` _were_ cut as requested.                                                                                                                                                                                                                                                 |
-| **Drop single-event hook normalizer; force Black Box to wait for Java → `ae` ingest** (Arch §1) | **Modified — keep honest `normalizeHookCommand()`**                                    | Black Box `BashBlock.tsx` has the single largest Command/Output gap today (no `description`, no `stderr`, no Copy buttons). Keeping `normalizeHookCommand()` in `@nathanmauro/agentlog-core`—explicitly tagging `{ source: 'hook_clipped', sourceComplete: false, streams: 'merged' }` so clipped hook rows can never fabricate `totalBytes` or impersonate full transcript facts—unlocks Day-1 SolidJS adoption without blocking on the Java backend migration (Milestone 3).                                                                                                                 |
+| **Drop single-event hook normalizer; force Black Box to wait for Java → `ae` ingest** (Arch §1) | **Modified — keep honest `normalizeHookCommand()`**                                    | Black Box `BashBlock.tsx` has the single largest Command/Output gap today (no `description`, no `stderr`, no Copy buttons). Keeping `normalizeHookCommand()` in `@turnfold/core`—explicitly tagging `{ source: 'hook_clipped', sourceComplete: false, streams: 'merged' }` so clipped hook rows can never fabricate `totalBytes` or impersonate full transcript facts—unlocks Day-1 SolidJS adoption without blocking on the Java backend migration (Milestone 3).                                                                                                                 |
 | **Cut `approve`, `diff`, `resume`, and `shareLink` from v1 entirely** (Arch §4)                 | **Modified — keep in v1 Spec Contract; cut from Phase 5 Prototype**                    | Bosun (`AskUserQuestion`, consent gate) and `herdr-phone` (`prompts.ts`, `files-diff.ts`, `sessions.ts`, hash deep-links) already execute approvals, diffs, resumes, and share links today. Omitting them from the v1 contract forces parallel side-channels. Keeping `approve` (bound to `approvalItemId` + `promptHash`), `diff`, `resume`, `shareLink`, and pure `formatSurfaceLink()` in the spec locks the wire types cleanly while keeping the Phase 5 prototype laser-focused on Claude fold + `ae` CLI (`sessions`, `commands`, `copy-cmd`, `copy-out`, `explain`, `doctor`). |
 
 ---
@@ -1906,7 +1906,7 @@ Council Resolution (`#22`–`#25`).
 |              Milestone              | Target Surface                                                           | Exact Existing Files / Symbols Replaced or Deleted                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | Immediate Engineer Payoff                                                                                                                                                                                  |
 | :---------------------------------: | :----------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 |     **M1** _(Day-1 UX Relief)_      | **Black Box** (`sba-agentic`) & **`herdr-phone`**                        | • **Gut/replace** `~/Developer/proj/sba-agentic/frontend/src/lib/presenters/bash.ts` (77 LOC → ~8-line wrapper over `normalizeHookCommand` + `describeCommand`)<br>• **Upgrade** `sba-agentic/frontend/src/components/events/blocks/BashBlock.tsx`<br>• **Upgrade** `~/Developer/proj/herdr-phone/web/chat-rows.ts:163` (`toolDetail`)                                                                                                                                                                                                                   | Closes the #1 Command/Output split-brain immediately: Black Box gains `whatItIs`, separate `stderr`, `Copy command`, and `Copy output`; `herdr-phone` `toolDetail` gains `Copy command` & `Copy output`.   |
-|  **M2** _(Sidebar & Mobile Fold)_   | **Herdr Sidebar** (`sheaf`) & **`herdr-phone`** server                   | • **Delete** `~/Developer/config/herdr-app/mods/sheaf/commands-parse.mjs` (513 LOC lexer lifted into `@nathanmauro/agentlog-core/shell.ts`)<br>• **Replace** Claude/Codex parsing in `~/Developer/config/herdr-app/mods/sheaf/commands-feed.mjs` with `ae serve --stdio` (retire `antigravity.mjs` in v1.1)<br>• **Replace** `~/Developer/proj/herdr-phone/src/chat.ts` & `src/chat-turns.ts` folding once screenshot `BlobHandle` parity is verified                                                                                                             | Retires two largest live JS/TS parsers; eliminates `Buffer` leak in `herdr-phone`; unifies `Esc-Esc` rewind handling and full spillover copy across desktop & phone.                                       |
+|  **M2** _(Sidebar & Mobile Fold)_   | **Herdr Sidebar** (`sheaf`) & **`herdr-phone`** server                   | • **Delete** `~/Developer/config/herdr-app/mods/sheaf/commands-parse.mjs` (513 LOC lexer lifted into `@turnfold/core/shell.ts`)<br>• **Replace** Claude/Codex parsing in `~/Developer/config/herdr-app/mods/sheaf/commands-feed.mjs` with `ae serve --stdio` (retire `antigravity.mjs` in v1.1)<br>• **Replace** `~/Developer/proj/herdr-phone/src/chat.ts` & `src/chat-turns.ts` folding once screenshot `BlobHandle` parity is verified                                                                                                             | Retires two largest live JS/TS parsers; eliminates `Buffer` leak in `herdr-phone`; unifies `Esc-Esc` rewind handling and full spillover copy across desktop & phone.                                       |
 | **M3** _(Java Ingest & Voice Deck)_ | **Black Box Java** & **Bosun** (`bosun`, `bosun-app`, `session-journey`) | • **Delete/replace** `sba-agentic/.../JsonlTranscriptMessageSource.java` & fragile 10s merge in `frontend/src/lib/sessionTranscript.ts:mergeSessionEvents` via `ae serve --stdio` NDJSON<br>• **Delete/replace** `~/Developer/proj/bosun/src/attach/{transcript,activity,desk}.mjs` parsing & 8×512 KB tail scans<br>• **Unify** 3× PID→session mappers (`bosun/src/attach/herdr-core.mjs`, `bosun-app/remote.mjs`, `bosun/research/session-journey/serve.py`)<br>• **Delete** ad-hoc parsers in `bosun/research/session-journey/{fold,replay,tools}.py` | Black Box upgrades from clipped hooks to complete transcript facts; Bosun gains real command outputs, copyable Bash steps, and O(1) attention clock without 512 KB rescans; kills Python duplicate parser. |
 |     **M4** _(CLI & Ops Sweep)_      | **Cockpit Scripts** (`~/Developer/proj/cockpit/`)                        | • **Replace** hand-rolled Claude/Codex JSONL & `state_5.sqlite` parsing across 11+ scripts: `agents/claude/bin/hop`, `scripts/codex-bus`, `cockpit-claude-to-codex`, `cockpit-codex-to-claude`, `cockpit-codex-teleport`, `cockpit-context-guard`, `cockpit-open-tentacles`, `cockpit-link-ledger`, `cockpit-research-index`, `cockpit-retitle-backfill`, `cockpit-explore-metrics`                                                                                                                                                                      | Eliminates 11+ drifting shell/Python parsers via `ae --json`; standardizes `ordinal === 0` Codex identity, `message.id` usage dedupe, and safe lock-aware routing everywhere.                              |
 
@@ -1946,7 +1946,7 @@ migrations.
 │   ├── run-scratch.mjs       # one TMPDIR per test run, removed after it: killed writers leak
 │   └── test.mjs              # pnpm test: the suite, then the coverage gate
 └── packages/
-    ├── core/                 # @nathanmauro/agentlog-core (+ /fold, /contract) — pure language-only ES2023
+    ├── core/                 # @turnfold/core (+ /fold, /contract) — pure language-only ES2023
     │   └── src/{model,uri,sanitize,shell,view,actions}.ts
     │       src/wire.ts                              # the serve envelope (§3.3.1)
     │       src/fold/{events,envelope,claude}.ts
@@ -1957,13 +1957,13 @@ migrations.
     │       src/contract/schema.gen.ts               # generated: the schema file and its digest
     │       src/contract/types.gen.ts                # generated: the contract as TypeScript types
     │       src/contract/conformance.ts              # compile-time: hand types == generated types
-    ├── node/                 # @nathanmauro/agentlog-node — Node >=24 stdlib only
+    ├── node/                 # @turnfold/node — Node >=24 stdlib only
     │   └── src/{tail,blob,claude,clipboard,index}.ts
     │       src/codex/adapter.ts                     # discovery, list, resolve, load, output (§4.2)
     │       src/authority/execute.ts                 # the gate pipeline (§3.6.1)
     │       src/infra/{provider,terraform,ledger,stack,confirm,planhash}.ts
     │       src/infra/run.ts                         # runIsolated: how a provider binary is run
-    └── cli/                  # @nathanmauro/agentlog — `ae` binary ("schema": "agentic/1")
+    └── cli/                  # turnfold — `ae` binary ("schema": "agentic/1")
         └── src/cli.ts        # sessions | commands | copy-cmd | copy-out | explain | doctor
             src/queries.ts    # the read verbs' bodies, shared by --json and the wire;
                               # HarnessSources: Codex and Claude read as one (§4.2)
@@ -2708,7 +2708,7 @@ never gains it). Publish with pnpm: `npm publish` would ship `workspace:*` as wr
 
 **Scope (2026-11-29).** The `@agentic-sdk` npm scope is not his: another user owns it and has
 published `@agentic-sdk/sdk`. Nathan picked his user scope: the packages are
-`@nathanmauro/agentlog-core`, `-node` and `-cli`. The first v0.1.0 release run was cancelled
+`@turnfold/core`, `-node` and `-cli`. The first v0.1.0 release run was cancelled
 during the build, before any publish step, so nothing went out under the old names.
 
 **Name (2026-11-29, after 0.1.0 shipped).** Nathan renamed the project to agentlog: "SDK"
@@ -2717,5 +2717,11 @@ misnamed a transcript reader, and Logos ranked agentlog first. 0.1.1 publishes t
 refused the bare `agentlog` as too close to `agent-log`. The repo became
 nathanmauro/agentlog, and the 0.1.0 `@nathanmauro/agentic-sdk-*` packages are deprecated.
 `urn:agentic-sdk:` stays: schema ids are opaque, and changing them would churn the contract.
+
+**Name, final (2026-11-29).** agentlog lasted one release: Nathan wanted a name checked for
+availability before more hoops, and picked turnfold from a shortlist. 0.1.2 publishes the CLI
+as the bare `turnfold` and the libraries as `@turnfold/core` and `@turnfold/node`, under the
+@turnfold org. The repo is nathanmauro/turnfold. Both earlier sets (`@nathanmauro/agentic-sdk-*`
+0.1.0, `@nathanmauro/agentlog*` 0.1.1) are deprecated with a pointer to these.
 
 Digest sha256:d9114f2b.

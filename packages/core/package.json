@@ -1,6 +1,6 @@
 {
-  "name": "@nathanmauro/agentlog-core",
-  "version": "0.1.1",
+  "name": "@turnfold/core",
+  "version": "0.1.2",
   "description": "The agentic/1 contract and the pure folds: Claude Code and Codex transcripts read into one model of sessions, turns and commands. No I/O.",
   "keywords": [
     "agent",
@@ -14,12 +14,12 @@
   "author": "Nathan Mauro",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/nathanmauro/agentlog.git",
+    "url": "git+https://github.com/nathanmauro/turnfold.git",
     "directory": "packages/core"
   },
-  "homepage": "https://github.com/nathanmauro/agentlog#readme",
+  "homepage": "https://github.com/nathanmauro/turnfold#readme",
   "bugs": {
-    "url": "https://github.com/nathanmauro/agentlog/issues"
+    "url": "https://github.com/nathanmauro/turnfold/issues"
   },
   "type": "module",
   "engines": {

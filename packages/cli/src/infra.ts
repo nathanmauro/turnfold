@@ -9,13 +9,13 @@ import {
   isValidStackId,
   makeStackUri,
   sanitizeDisplayText,
-} from '@nathanmauro/agentlog-core';
+} from '@turnfold/core';
 import {
   type Authority,
   createAuthority,
   stackStatusResult,
   withNextActions,
-} from '@nathanmauro/agentlog-node';
+} from '@turnfold/node';
 import type { CliIo } from './cli.js';
 
 /**

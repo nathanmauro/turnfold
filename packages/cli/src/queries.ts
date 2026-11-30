@@ -13,7 +13,7 @@ import {
   describeCommand,
   projectOutput,
   resolveCommandActions,
-} from '@nathanmauro/agentlog-core';
+} from '@turnfold/core';
 import {
   ClaudeTranscriptAdapter,
   CodexThreadAdapter,
@@ -25,7 +25,7 @@ import {
   TailCursorCache,
   type TranscriptSource,
   sumDiagnostics,
-} from '@nathanmauro/agentlog-node';
+} from '@turnfold/node';
 
 /**
  * The read verbs, as data. `ae <verb> --json` and `ae serve --stdio` both print exactly what

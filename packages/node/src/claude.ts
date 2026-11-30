@@ -25,13 +25,13 @@ import {
   isValidNativeId,
   makeSessionUri,
   sanitizeDisplayText,
-} from '@nathanmauro/agentlog-core';
+} from '@turnfold/core';
 import {
   type ClaudeBlobLocator,
   type ClaudeFoldState,
   claudeFold,
   materializeClaudeFold,
-} from '@nathanmauro/agentlog-core/fold';
+} from '@turnfold/core/fold';
 import { BlobStore } from './blob.js';
 import { mostRecentlyActive } from './listing.js';
 import {

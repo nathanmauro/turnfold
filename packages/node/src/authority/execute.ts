@@ -18,7 +18,7 @@ import {
   isValidStackId,
   sanitizeDisplayLine,
   sanitizeDisplayText,
-} from '@nathanmauro/agentlog-core';
+} from '@turnfold/core';
 import {
   type ConfirmBinding,
   confirmProof,

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.2 (2026-11-29)
+
+Renamed again, for good; nothing else changed. The CLI is `turnfold` (`npx turnfold`, binary
+`ae`), the libraries are `@turnfold/core` and `@turnfold/node`, and the repo is
+github.com/nathanmauro/turnfold. The 0.1.0 and 0.1.1 packages under `@nathanmauro` are
+deprecated in favour of these. Contract, digest and schema ids are unchanged.
+
 ## 0.1.1 (2026-11-29)
 
 Renamed; nothing else changed. The CLI is now `@nathanmauro/agentlog`

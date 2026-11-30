@@ -17,10 +17,10 @@ importers:
 
   packages/cli:
     dependencies:
-      '@nathanmauro/agentlog-core':
+      '@turnfold/core':
         specifier: workspace:*
         version: link:../core
-      '@nathanmauro/agentlog-node':
+      '@turnfold/node':
         specifier: workspace:*
         version: link:../node
 
@@ -28,7 +28,7 @@ importers:
 
   packages/node:
     dependencies:
-      '@nathanmauro/agentlog-core':
+      '@turnfold/core':
         specifier: workspace:*
         version: link:../core
 

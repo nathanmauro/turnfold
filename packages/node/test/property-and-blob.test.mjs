@@ -12,8 +12,8 @@ import {
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { checkConservation, describeCommand, makeSessionUri } from '@nathanmauro/agentlog-core';
-import { claudeFold, materializeClaudeFold } from '@nathanmauro/agentlog-core/fold';
+import { checkConservation, describeCommand, makeSessionUri } from '@turnfold/core';
+import { claudeFold, materializeClaudeFold } from '@turnfold/core/fold';
 import {
   BlobStore,
   ClaudeTranscriptAdapter,

@@ -1,4 +1,4 @@
-import type { ActionDescriptor, ActionRef } from '@nathanmauro/agentlog-core';
+import type { ActionDescriptor, ActionRef } from '@turnfold/core';
 import { canonicalJson, sha256Hex } from '../infra/planhash.js';
 
 /**

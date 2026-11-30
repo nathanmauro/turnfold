@@ -1,6 +1,6 @@
 {
-  "name": "@nathanmauro/agentlog",
-  "version": "0.1.1",
+  "name": "turnfold",
+  "version": "0.1.2",
   "description": "ae: list, explain and copy the shell commands coding agents ran, from Claude Code and Codex transcripts, and serve them as agentic/1 over stdio.",
   "keywords": [
     "agent",
@@ -13,12 +13,12 @@
   "author": "Nathan Mauro",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/nathanmauro/agentlog.git",
+    "url": "git+https://github.com/nathanmauro/turnfold.git",
     "directory": "packages/cli"
   },
-  "homepage": "https://github.com/nathanmauro/agentlog#readme",
+  "homepage": "https://github.com/nathanmauro/turnfold#readme",
   "bugs": {
-    "url": "https://github.com/nathanmauro/agentlog/issues"
+    "url": "https://github.com/nathanmauro/turnfold/issues"
   },
   "type": "module",
   "engines": {
@@ -34,8 +34,8 @@
     }
   },
   "dependencies": {
-    "@nathanmauro/agentlog-core": "workspace:*",
-    "@nathanmauro/agentlog-node": "workspace:*"
+    "@turnfold/core": "workspace:*",
+    "@turnfold/node": "workspace:*"
   },
   "files": [
     "dist",

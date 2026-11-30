@@ -1,11 +1,11 @@
-# @nathanmauro/agentlog-node
+# @turnfold/node
 
-Node adapters for [agentlog](https://github.com/nathanmauro/agentlog): they find Claude
+Node adapters for [turnfold](https://github.com/nathanmauro/turnfold): they find Claude
 Code and Codex transcripts on disk, tail them as they grow, and fold them with
-[`@nathanmauro/agentlog-core`](https://www.npmjs.com/package/@nathanmauro/agentlog-core).
+[`@turnfold/core`](https://www.npmjs.com/package/@turnfold/core).
 
 ```js
-import { ClaudeTranscriptAdapter, CodexThreadAdapter } from '@nathanmauro/agentlog-node';
+import { ClaudeTranscriptAdapter, CodexThreadAdapter } from '@turnfold/node';
 
 const claude = new ClaudeTranscriptAdapter();
 

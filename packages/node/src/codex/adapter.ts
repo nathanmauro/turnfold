@@ -24,7 +24,7 @@ import {
   checkConservation,
   createEmptyDiagnostics,
   sanitizeDisplayText,
-} from '@nathanmauro/agentlog-core';
+} from '@turnfold/core';
 import {
   type CodexBlobLocator,
   type CodexFoldState,
@@ -32,7 +32,7 @@ import {
   materializeCodexFold,
   scanTopLevelType,
   stripExecOutputHeader,
-} from '@nathanmauro/agentlog-core/fold';
+} from '@turnfold/core/fold';
 import { BlobStore } from '../blob.js';
 import {
   type DoctorFileReport,

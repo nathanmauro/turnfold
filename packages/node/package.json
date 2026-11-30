@@ -1,6 +1,6 @@
 {
-  "name": "@nathanmauro/agentlog-node",
-  "version": "0.1.1",
+  "name": "@turnfold/node",
+  "version": "0.1.2",
   "description": "Node adapters for agentic/1: discover, tail and fold Claude Code and Codex transcripts on disk, and the infra authority behind confirmed applies.",
   "keywords": [
     "agent",
@@ -13,12 +13,12 @@
   "author": "Nathan Mauro",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/nathanmauro/agentlog.git",
+    "url": "git+https://github.com/nathanmauro/turnfold.git",
     "directory": "packages/node"
   },
-  "homepage": "https://github.com/nathanmauro/agentlog#readme",
+  "homepage": "https://github.com/nathanmauro/turnfold#readme",
   "bugs": {
-    "url": "https://github.com/nathanmauro/agentlog/issues"
+    "url": "https://github.com/nathanmauro/turnfold/issues"
   },
   "type": "module",
   "engines": {
@@ -32,7 +32,7 @@
   },
   "sideEffects": false,
   "dependencies": {
-    "@nathanmauro/agentlog-core": "workspace:*"
+    "@turnfold/core": "workspace:*"
   },
   "files": [
     "dist",

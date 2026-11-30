@@ -1,8 +1,4 @@
-import {
-  CONTRACT_DIGEST,
-  CONTRACT_REVISION,
-  CONTRACT_SCHEMA_TEXT,
-} from '@nathanmauro/agentlog-core/contract';
+import { CONTRACT_DIGEST, CONTRACT_REVISION, CONTRACT_SCHEMA_TEXT } from '@turnfold/core/contract';
 import type { CliIo } from './cli.js';
 
 /**

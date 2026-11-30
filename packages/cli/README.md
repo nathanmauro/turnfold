@@ -1,11 +1,11 @@
-# @nathanmauro/agentlog
+# turnfold
 
-`ae`, the command line of [agentlog](https://github.com/nathanmauro/agentlog): list the
+`ae`, the command line of [turnfold](https://github.com/nathanmauro/turnfold): list the
 sessions of Claude Code and Codex, the shell commands their agents ran, and what those commands
 printed, from the transcripts on disk.
 
 ```sh
-npm install -g @nathanmauro/agentlog
+npm install -g turnfold
 
 ae sessions --limit 5
 ae commands <session> --failed
