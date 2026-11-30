@@ -8,7 +8,7 @@ what they printed) and serves it through one contract, `agentic/1`, which a clie
 language can speak. Nothing is sent anywhere: it reads local files, and it never writes to them.
 
 ```sh
-npm install -g agentlog    # Node 24 or later
+npm install -g @nathanmauro/agentlog    # Node 24 or later
 
 ae sessions --limit 5              # the most recently active sessions, both harnesses
 ae commands <session> --failed     # the commands an agent ran that failed
@@ -46,7 +46,7 @@ by its hash.
 | :-------------------------------------------- | :-------------------------------------------------------------------------- |
 | [`@nathanmauro/agentlog-core`](packages/core) | The model, the contract and the folds. Pure: no I/O.                        |
 | [`@nathanmauro/agentlog-node`](packages/node) | Discovery, tailing and folding of transcripts on disk; the infra authority. |
-| [`agentlog`](packages/cli)                    | `ae`, and `ae serve --stdio`.                                               |
+| [`@nathanmauro/agentlog`](packages/cli)       | `ae`, and `ae serve --stdio`.                                               |
 
 ```js
 import { CodexThreadAdapter } from '@nathanmauro/agentlog-node';

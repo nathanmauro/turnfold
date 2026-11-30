@@ -1,11 +1,11 @@
-# agentlog
+# @nathanmauro/agentlog
 
 `ae`, the command line of [agentlog](https://github.com/nathanmauro/agentlog): list the
 sessions of Claude Code and Codex, the shell commands their agents ran, and what those commands
 printed, from the transcripts on disk.
 
 ```sh
-npm install -g agentlog
+npm install -g @nathanmauro/agentlog
 
 ae sessions --limit 5
 ae commands <session> --failed

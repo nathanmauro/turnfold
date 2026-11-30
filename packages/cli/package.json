@@ -1,5 +1,5 @@
 {
-  "name": "agentlog",
+  "name": "@nathanmauro/agentlog",
   "version": "0.1.1",
   "description": "ae: list, explain and copy the shell commands coding agents ran, from Claude Code and Codex transcripts, and serve them as agentic/1 over stdio.",
   "keywords": [

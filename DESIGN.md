@@ -257,7 +257,7 @@ flowchart LR
     Core["@nathanmauro/agentlog-core (Pure ES2023: model, uri, sanitize, shell, view, actions)"]
     Fold["@nathanmauro/agentlog-core/fold (Fold<S>, depth-0 envelope, claude/codex folds)"]
     Node["@nathanmauro/agentlog-node (0x0A tail, BlobStore, cursors, adapters, execute)"]
-    CLI["agentlog (ae --json + ae serve --stdio, schema: agentic/1)"]
+    CLI["@nathanmauro/agentlog (ae --json + ae serve --stdio, schema: agentic/1)"]
   end
 
   subgraph Surfaces["Adopting Surfaces"]
@@ -301,7 +301,7 @@ flowchart LR
   disposable `<= 64 KiB` cursor cache (`~/.agentic/cache/`), per-session append-only attention/seen/
   binding logs (`~/.agentic/state/`), concrete adapters (`claude`, `codex`, `herdr`), and
   server-checked `execute(ActionRef)`.
-- **`agentlog`** (`ae` binary + `ae serve --stdio`):
+- **`@nathanmauro/agentlog`** (`ae` binary + `ae serve --stdio`):
   - Bulk CLI verbs (`ae sessions`, `ae commands`, `ae copy-cmd`, `ae copy-out`, `ae explain`,
     `ae last`, `ae diff`, `ae resume`, `ae doctor`).
   - `ae serve --stdio`: a parent-owned NDJSON request/response child process: no listening port,
@@ -1963,7 +1963,7 @@ migrations.
     │       src/authority/execute.ts                 # the gate pipeline (§3.6.1)
     │       src/infra/{provider,terraform,ledger,stack,confirm,planhash}.ts
     │       src/infra/run.ts                         # runIsolated: how a provider binary is run
-    └── cli/                  # agentlog — `ae` binary ("schema": "agentic/1")
+    └── cli/                  # @nathanmauro/agentlog — `ae` binary ("schema": "agentic/1")
         └── src/cli.ts        # sessions | commands | copy-cmd | copy-out | explain | doctor
             src/queries.ts    # the read verbs' bodies, shared by --json and the wire;
                               # HarnessSources: Codex and Claude read as one (§4.2)
@@ -2712,8 +2712,9 @@ published `@agentic-sdk/sdk`. Nathan picked his user scope: the packages are
 during the build, before any publish step, so nothing went out under the old names.
 
 **Name (2026-11-29, after 0.1.0 shipped).** Nathan renamed the project to agentlog: "SDK"
-misnamed a transcript reader, and Logos ranked agentlog first. 0.1.1 publishes the CLI as the
-bare `agentlog` and the libraries as `@nathanmauro/agentlog-core` and `-node`. The repo became
+misnamed a transcript reader, and Logos ranked agentlog first. 0.1.1 publishes the CLI as
+`@nathanmauro/agentlog` and the libraries as `@nathanmauro/agentlog-core` and `-node`; npm
+refused the bare `agentlog` as too close to `agent-log`. The repo became
 nathanmauro/agentlog, and the 0.1.0 `@nathanmauro/agentic-sdk-*` packages are deprecated.
 `urn:agentic-sdk:` stays: schema ids are opaque, and changing them would churn the contract.
 
