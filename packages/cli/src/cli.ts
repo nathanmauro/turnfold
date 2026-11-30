@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { SCHEMA_VERSION, encodeWireJson, sanitizeDisplayText } from '@nathanmauro/agentic-sdk-core';
-import { type ClipboardRunner, copyToClipboard } from '@nathanmauro/agentic-sdk-node';
+import { SCHEMA_VERSION, encodeWireJson, sanitizeDisplayText } from '@nathanmauro/agentlog-core';
+import { type ClipboardRunner, copyToClipboard } from '@nathanmauro/agentlog-node';
 import { INFRA_USAGE, runInfraCli } from './infra.js';
 import { SCHEMA_USAGE, runSchemaCli } from './schema.js';
 import {

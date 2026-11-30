@@ -13,7 +13,7 @@ import {
   writeSync,
 } from 'node:fs';
 import { dirname, join, sep } from 'node:path';
-import type { InfraPlanChange } from '@nathanmauro/agentic-sdk-core';
+import type { InfraPlanChange } from '@nathanmauro/agentlog-core';
 import { sha256Hex } from './planhash.js';
 import type { SpecFile } from './provider.js';
 import { writeFileAtomic } from './stack.js';

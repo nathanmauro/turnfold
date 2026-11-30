@@ -13,7 +13,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { claudeFold } from '@nathanmauro/agentic-sdk-core/fold';
+import { claudeFold } from '@nathanmauro/agentlog-core/fold';
 import { ClaudeTranscriptAdapter, TailCursorCache, foldFileIncremental } from '../dist/index.js';
 
 /**

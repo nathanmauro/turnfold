@@ -16,7 +16,7 @@ import {
   type WireLimits,
   encodeWireJson,
   isOpKind,
-} from '@nathanmauro/agentic-sdk-core';
+} from '@nathanmauro/agentlog-core';
 import {
   CONTRACT_DIGEST,
   CONTRACT_ID,
@@ -26,7 +26,7 @@ import {
   contractGrease,
   formatIssues,
   stripGrease,
-} from '@nathanmauro/agentic-sdk-core/contract';
+} from '@nathanmauro/agentlog-core/contract';
 import {
   type Authority,
   INFRA_RUNTIME,
@@ -36,7 +36,7 @@ import {
   sealRef,
   stackStatusResult,
   withNextActions,
-} from '@nathanmauro/agentic-sdk-node';
+} from '@nathanmauro/agentlog-node';
 import type { CliIo } from './cli.js';
 import {
   type QueryContext,

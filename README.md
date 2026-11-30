@@ -1,14 +1,14 @@
-# agentic-sdk
+# agentlog
 
 Read what coding agents did, from the transcripts they already write.
 
 Claude Code and Codex each keep a transcript of every session on disk, in their own format.
-`agentic-sdk` folds both into one model (sessions, turns, the shell commands an agent ran and
+`agentlog` folds both into one model (sessions, turns, the shell commands an agent ran and
 what they printed) and serves it through one contract, `agentic/1`, which a client in any
 language can speak. Nothing is sent anywhere: it reads local files, and it never writes to them.
 
 ```sh
-npm install -g @nathanmauro/agentic-sdk-cli    # Node 24 or later
+npm install -g agentlog    # Node 24 or later
 
 ae sessions --limit 5              # the most recently active sessions, both harnesses
 ae commands <session> --failed     # the commands an agent ran that failed
@@ -42,14 +42,14 @@ by its hash.
 
 ## Packages
 
-| Package                              | What it is                                                                  |
-| :----------------------------------- | :-------------------------------------------------------------------------- |
-| [`@nathanmauro/agentic-sdk-core`](packages/core) | The model, the contract and the folds. Pure: no I/O.                        |
-| [`@nathanmauro/agentic-sdk-node`](packages/node) | Discovery, tailing and folding of transcripts on disk; the infra authority. |
-| [`@nathanmauro/agentic-sdk-cli`](packages/cli)   | `ae`, and `ae serve --stdio`.                                               |
+| Package                                       | What it is                                                                  |
+| :-------------------------------------------- | :-------------------------------------------------------------------------- |
+| [`@nathanmauro/agentlog-core`](packages/core) | The model, the contract and the folds. Pure: no I/O.                        |
+| [`@nathanmauro/agentlog-node`](packages/node) | Discovery, tailing and folding of transcripts on disk; the infra authority. |
+| [`agentlog`](packages/cli)                    | `ae`, and `ae serve --stdio`.                                               |
 
 ```js
-import { CodexThreadAdapter } from '@nathanmauro/agentic-sdk-node';
+import { CodexThreadAdapter } from '@nathanmauro/agentlog-node';
 
 // ClaudeTranscriptAdapter reads Claude Code the same way.
 const codex = new CodexThreadAdapter();

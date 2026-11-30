@@ -24,7 +24,7 @@ import {
   checkConservation,
   createEmptyDiagnostics,
   sanitizeDisplayText,
-} from '@nathanmauro/agentic-sdk-core';
+} from '@nathanmauro/agentlog-core';
 import {
   type CodexBlobLocator,
   type CodexFoldState,
@@ -32,7 +32,7 @@ import {
   materializeCodexFold,
   scanTopLevelType,
   stripExecOutputHeader,
-} from '@nathanmauro/agentic-sdk-core/fold';
+} from '@nathanmauro/agentlog-core/fold';
 import { BlobStore } from '../blob.js';
 import {
   type DoctorFileReport,

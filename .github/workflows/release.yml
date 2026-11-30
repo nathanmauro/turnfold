@@ -42,9 +42,9 @@ jobs:
       # pnpm pack writes workspace:* as the real version; npm publish would ship it as written.
       - name: Pack
         run: |
-          mkdir -p dist-tarballs
           for pkg in core node cli; do
-            pnpm -C "packages/$pkg" pack --pack-destination "$PWD/dist-tarballs"
+            mkdir -p "dist-tarballs/$pkg"
+            pnpm -C "packages/$pkg" pack --pack-destination "$PWD/dist-tarballs/$pkg"
           done
 
       # Trusted publishing needs npm 11.5 or later. A package npm does not have yet cannot name
@@ -55,9 +55,8 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           npm install -g npm@latest
-          version="${GITHUB_REF_NAME#v}"
+          # One tarball per directory, since the package names (and so the file names) differ.
+          # A bare dir/file.tgz reads as a GitHub user/repo shorthand to npm 12; ./ makes it a path.
           for pkg in core node cli; do
-            # A bare dir/file.tgz reads as a GitHub user/repo shorthand to npm 12; ./ makes it a path.
-            tarball="./dist-tarballs/nathanmauro-agentic-sdk-$pkg-$version.tgz"
-            npm publish "$tarball" --access public --provenance
+            npm publish ./dist-tarballs/$pkg/*.tgz --access public --provenance
           done

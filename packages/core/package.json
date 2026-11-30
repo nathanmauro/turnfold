@@ -1,6 +1,6 @@
 {
-  "name": "@nathanmauro/agentic-sdk-core",
-  "version": "0.1.0",
+  "name": "@nathanmauro/agentlog-core",
+  "version": "0.1.1",
   "description": "The agentic/1 contract and the pure folds: Claude Code and Codex transcripts read into one model of sessions, turns and commands. No I/O.",
   "keywords": [
     "agent",
@@ -14,12 +14,12 @@
   "author": "Nathan Mauro",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/nathanmauro/agentic-sdk.git",
+    "url": "git+https://github.com/nathanmauro/agentlog.git",
     "directory": "packages/core"
   },
-  "homepage": "https://github.com/nathanmauro/agentic-sdk#readme",
+  "homepage": "https://github.com/nathanmauro/agentlog#readme",
   "bugs": {
-    "url": "https://github.com/nathanmauro/agentic-sdk/issues"
+    "url": "https://github.com/nathanmauro/agentlog/issues"
   },
   "type": "module",
   "engines": {

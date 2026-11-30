@@ -1,11 +1,11 @@
-# @nathanmauro/agentic-sdk-node
+# @nathanmauro/agentlog-node
 
-Node adapters for [agentic-sdk](https://github.com/nathanmauro/agentic-sdk): they find Claude
+Node adapters for [agentlog](https://github.com/nathanmauro/agentlog): they find Claude
 Code and Codex transcripts on disk, tail them as they grow, and fold them with
-[`@nathanmauro/agentic-sdk-core`](https://www.npmjs.com/package/@nathanmauro/agentic-sdk-core).
+[`@nathanmauro/agentlog-core`](https://www.npmjs.com/package/@nathanmauro/agentlog-core).
 
 ```js
-import { ClaudeTranscriptAdapter, CodexThreadAdapter } from '@nathanmauro/agentic-sdk-node';
+import { ClaudeTranscriptAdapter, CodexThreadAdapter } from '@nathanmauro/agentlog-node';
 
 const claude = new ClaudeTranscriptAdapter();
 

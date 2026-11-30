@@ -1,6 +1,6 @@
 {
-  "name": "@nathanmauro/agentic-sdk-cli",
-  "version": "0.1.0",
+  "name": "agentlog",
+  "version": "0.1.1",
   "description": "ae: list, explain and copy the shell commands coding agents ran, from Claude Code and Codex transcripts, and serve them as agentic/1 over stdio.",
   "keywords": [
     "agent",
@@ -13,12 +13,12 @@
   "author": "Nathan Mauro",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/nathanmauro/agentic-sdk.git",
+    "url": "git+https://github.com/nathanmauro/agentlog.git",
     "directory": "packages/cli"
   },
-  "homepage": "https://github.com/nathanmauro/agentic-sdk#readme",
+  "homepage": "https://github.com/nathanmauro/agentlog#readme",
   "bugs": {
-    "url": "https://github.com/nathanmauro/agentic-sdk/issues"
+    "url": "https://github.com/nathanmauro/agentlog/issues"
   },
   "type": "module",
   "engines": {
@@ -34,8 +34,8 @@
     }
   },
   "dependencies": {
-    "@nathanmauro/agentic-sdk-core": "workspace:*",
-    "@nathanmauro/agentic-sdk-node": "workspace:*"
+    "@nathanmauro/agentlog-core": "workspace:*",
+    "@nathanmauro/agentlog-node": "workspace:*"
   },
   "files": [
     "dist",

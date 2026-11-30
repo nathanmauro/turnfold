@@ -92,7 +92,7 @@ const REFUSED_RE = new RegExp(
 const INTERRUPTED_RE = /^\[?(?:Request|Tool call) interrupted|interrupted by user/i;
 const EXIT_CODE_RE = /^(?:Error: )?Exit code (\d+)$/;
 
-/** Server-internal locator captured during folding so @nathanmauro/agentic-sdk-node builds safe BlobRefs. */
+/** Server-internal locator captured during folding so @nathanmauro/agentlog-node builds safe BlobRefs. */
 export interface ClaudeBlobLocator {
   readonly itemId: string;
   readonly lineOffset: number;
@@ -145,7 +145,7 @@ export interface ClaudeFoldState {
   openCalls: Map<string, string>;
   /** Deduplicated per-message token usage using max per field. */
   openUsage: Map<string, CountedTokenUsage>;
-  /** Internal byte/spillover locators for @nathanmauro/agentic-sdk-node BlobStore (never serialized on wire). */
+  /** Internal byte/spillover locators for @nathanmauro/agentlog-node BlobStore (never serialized on wire). */
   blobLocators: Map<string, ClaudeBlobLocator>;
   diag: FoldDiagnostics;
 }

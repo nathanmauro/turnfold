@@ -1006,7 +1006,7 @@ export type LocalEffectResult =
 
 /**
  * Runs pure local UI effects on a surface host. Refuses `invoke` effects because
- * authority lives strictly in @nathanmauro/agentic-sdk-node.
+ * authority lives strictly in @nathanmauro/agentlog-node.
  */
 export async function runLocalEffect(
   effect: ActionEffect,

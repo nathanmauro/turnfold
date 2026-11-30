@@ -1,4 +1,4 @@
-import type { ActionDescriptor, ActionRef } from '@nathanmauro/agentic-sdk-core';
+import type { ActionDescriptor, ActionRef } from '@nathanmauro/agentlog-core';
 import { canonicalJson, sha256Hex } from '../infra/planhash.js';
 
 /**
