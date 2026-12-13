@@ -73,6 +73,15 @@ for (const command of session.commands) {
 A transcript is read as it grows: a resident server folds only what was appended since its last
 read. [`DESIGN.md`](DESIGN.md) has the model, every decision and what is known not to work.
 
+## Before and after a trace
+
+[Herd](https://github.com/nathanmauro/herd) shows which terminal sessions are still running.
+Use turnfold to reconstruct what happened in a Claude Code or Codex session. To save why a
+change was made and what to do next, see [Black Box](https://github.com/nathanmauro/black-box).
+
+The [Agent Field Manual](https://github.com/nathanmauro/agent-field-manual) includes example
+handoffs and checks you can use with any of these tools.
+
 ## Licence
 
 Apache-2.0. See [LICENSE](LICENSE).
