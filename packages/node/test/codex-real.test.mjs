@@ -189,14 +189,37 @@ function clientMessageIds(text) {
   return byTurn;
 }
 
-/** Each client message once, and no message showing the model's citation markup. */
+const CITATION = '<oai-mem-citation>';
+
+/** The client's own copies of messages that hold the citation tag, because they talk about it. */
+function clientCitationTexts(text) {
+  const texts = new Set();
+
+  for (const line of text.split('\n')) {
+    if (!line.includes('AgentMessage') || !line.includes(CITATION)) {
+      continue;
+    }
+
+    const item = JSON.parse(line).payload?.item;
+
+    if (item?.type === 'AgentMessage') {
+      texts.add(item.content.map((part) => part.text ?? '').join(''));
+    }
+  }
+
+  return texts;
+}
+
+/** Each client message once, and no message showing citation markup the client's copy lacks. */
 function assertMessagesOnce(mat, text, label) {
   const messages = mat.items.filter((item) => item.kind === 'assistant_message');
   const folded = new Map();
 
+  const shown = clientCitationTexts(text);
+
   assert.ok(
-    messages.every((m) => !m.text.includes('<oai-mem-citation>')),
-    `${label}: a message shows citation markup`
+    messages.every((m) => !m.text.includes(CITATION) || shown.has(m.text)),
+    `${label}: a message shows citation markup the client's copy lacks`
   );
 
   for (const message of messages) {
@@ -243,6 +266,7 @@ test(
     files.forEach((path, at) => {
       const label = `rollout ${at + 1} of ${files.length}`;
       const { state } = foldFileIncremental(path, codexFold);
+
       const text = readFileSync(path, 'utf8');
       const mat = assertAccounted(state, text, label);
 
