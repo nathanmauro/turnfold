@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { constants } from 'node:buffer';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -266,6 +267,11 @@ test(
     files.forEach((path, at) => {
       const label = `rollout ${at + 1} of ${files.length}`;
       const { state } = foldFileIncremental(path, codexFold);
+
+      // The checks below read a file as one string, and Node caps how long that can be.
+      if (statSync(path).size > constants.MAX_STRING_LENGTH) {
+        return;
+      }
 
       const text = readFileSync(path, 'utf8');
       const mat = assertAccounted(state, text, label);
