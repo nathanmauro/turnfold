@@ -207,7 +207,7 @@ export function discoverSessionFiles(customRoots?: readonly string[]): Discovere
       continue;
     }
 
-    // Sibling CLAUDE_CONFIG_DIR profiles (e.g. ~/.claude-stickdoctor) may symlink projects/ to ~/.claude/projects.
+    // Sibling CLAUDE_CONFIG_DIR profiles (e.g. ~/.claude-work) may symlink projects/ to ~/.claude/projects.
     if (seenProjectsDirs.has(realProjectsDir)) {
       continue;
     }

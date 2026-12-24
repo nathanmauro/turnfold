@@ -1611,7 +1611,7 @@ chained `rm` still decide the rating.
 ### 4.1 Claude Code Transcript Adapter (`@turnfold/node` + `@turnfold/core/fold`)
 
 - **Multi-root discovery (`locate.ts`):** Scans `~/.claude/projects/` and sibling
-  `CLAUDE_CONFIG_DIR` roots (`~/.claude-*/projects/`, e.g. `~/.claude-stickdoctor`), resolving main
+  `CLAUDE_CONFIG_DIR` roots (`~/.claude-*/projects/`, e.g. `~/.claude-work`), resolving main
   `<sid>.jsonl`, `<sid>/tool-results/<id>.*`, `<sid>/subagents/agent-*.{jsonl,meta.json}`, and
   `<sid>/subagents/workflows/<runId>/agent-*.jsonl` into node-only `SourceRef[]`.
 - **Byte-accurate incremental tailing (`tail.ts`):** Splits exclusively on raw byte `0x0A`
