@@ -1,6 +1,6 @@
 {
   "name": "@turnfold/core",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "The agentic/1 contract and the pure folds: Claude Code and Codex transcripts read into one model of sessions, turns and commands. No I/O.",
   "keywords": [
     "agent",

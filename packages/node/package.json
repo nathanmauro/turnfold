@@ -1,6 +1,6 @@
 {
   "name": "@turnfold/node",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Node adapters for agentic/1: discover, tail and fold Claude Code and Codex transcripts on disk, and the infra authority behind confirmed applies.",
   "keywords": [
     "agent",

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.3
+
+No change in behaviour. A comment in `@turnfold/node` now uses a neutral folder name as its
+example. Contract, digest and schema ids are unchanged.
+
 ## 0.1.2 (2026-11-29)
 
 Renamed again, for good; nothing else changed. The CLI is `turnfold` (`npx turnfold`, binary
